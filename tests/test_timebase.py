@@ -5,6 +5,9 @@ Covers playbook T1-T5 plus boundary and edge cases.
 
 from datetime import datetime
 
+import pytest
+
+from trade_core.config import load_holidays
 from trade_core.util.timebase import (
     JST,
     MarketStatus,
@@ -12,7 +15,6 @@ from trade_core.util.timebase import (
     get_market_status,
     is_holiday,
     is_us_equity_session_open,
-    load_holidays,
     now_jst,
     session_window,
 )
@@ -137,7 +139,20 @@ def test_t6_now_jst_timezone():
 
 def test_t12_weekend_session_closed():
     """Saturday at 22:00 JST -> session not open."""
-    now = _jst(2026, 7, 11, 22, 0)  # Saturday
+    now = _jst(2026, 7, 11, 22, 0)  # Saturday evening
+    assert is_us_equity_session_open(now) is False
+
+
+def test_saturday_morning_belongs_to_friday_session():
+    """Saturday 01:00 JST -> trade_date is Friday -> session IS open."""
+    # 2026-07-10 is Friday; its session spans to 2026-07-11 06:00 JST (Saturday morning)
+    now = _jst(2026, 7, 11, 1, 0)  # Saturday morning
+    assert is_us_equity_session_open(now) is True
+
+
+def test_sunday_session_closed():
+    """Sunday at any time -> session not open."""
+    now = _jst(2026, 7, 12, 22, 0)  # Sunday evening
     assert is_us_equity_session_open(now) is False
 
 
@@ -211,3 +226,64 @@ def test_closed_on_saturday():
     """Saturday -> CLOSED regardless of time."""
     now = _jst(2026, 7, 11, 23, 0)  # Saturday
     assert get_market_status(now) == MarketStatus.CLOSED
+
+
+# ── Year / month boundaries ──────────────────────────────────────────────────
+
+def test_session_window_year_boundary():
+    """session_window spanning year change."""
+    start, end = session_window("2026-12-31")
+    assert start == "2026-12-31T21:00:00+09:00"
+    assert end == "2027-01-01T06:00:00+09:00"
+
+
+def test_current_trade_date_year_boundary():
+    """Dec 31 23:00 JST -> trade_date is Dec 31 (not Jan 1)."""
+    now = _jst(2026, 12, 31, 23, 0)
+    assert current_trade_date(now) == "2026-12-31"
+
+
+# ── Missing MarketStatus coverage ───────────────────────────────────────────
+
+def test_std_post_market():
+    """January (EST/STD) at 07:00 JST Tuesday -> POST."""
+    now = _jst(2026, 1, 6, 7, 0)  # Tuesday
+    assert get_market_status(now) == MarketStatus.POST
+
+
+def test_std_rth_start_boundary():
+    """STD RTH boundary: Jan 5 23:29 -> PRE, 23:30 -> RTH."""
+    assert get_market_status(_jst(2026, 1, 5, 23, 29)) == MarketStatus.PRE
+    assert get_market_status(_jst(2026, 1, 5, 23, 30)) == MarketStatus.RTH
+
+
+def test_dst_rth_start_boundary():
+    """DST RTH boundary: Jul 8 22:29 -> PRE, 22:30 -> RTH."""
+    assert get_market_status(_jst(2026, 7, 8, 22, 29)) == MarketStatus.PRE
+    assert get_market_status(_jst(2026, 7, 8, 22, 30)) == MarketStatus.RTH
+
+
+# ── DST transition day ───────────────────────────────────────────────────────
+
+def test_dst_transition_day_march_2026():
+    """DST start day (Mar 8, 2026) produces consistent status without crash."""
+    # Just before DST (Mar 7 = STD), just after (Mar 8 = DST)
+    # Both should return a valid MarketStatus without error
+    before = get_market_status(_jst(2026, 3, 7, 23, 0))   # Saturday -> CLOSED
+    on_day = get_market_status(_jst(2026, 3, 9, 23, 0))    # Monday, DST active
+    assert before == MarketStatus.CLOSED
+    assert on_day == MarketStatus.RTH
+
+
+# ── is_us_equity_session_open boundary ──────────────────────────────────────
+
+def test_session_open_saturday_morning_just_before_end():
+    """Saturday 05:59 JST -> still part of Friday session."""
+    now = _jst(2026, 7, 11, 5, 59)  # Saturday morning
+    assert is_us_equity_session_open(now) is True
+
+
+def test_session_closed_saturday_exact_end():
+    """Saturday 06:00 JST -> session ended, returns False."""
+    now = _jst(2026, 7, 11, 6, 0)  # Saturday morning
+    assert is_us_equity_session_open(now) is False

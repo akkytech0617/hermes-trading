@@ -15,15 +15,15 @@ Discarded from legacy (per RM-01):
 
 from __future__ import annotations
 
-import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from enum import Enum
-from pathlib import Path
+from functools import lru_cache
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
-from trade_core.config import HOLIDAYS_PATH
+from trade_core.config import load_holidays
 
-JST = timezone(timedelta(hours=9))
+JST = ZoneInfo("Asia/Tokyo")
 
 SESSION_START_HOUR = 21   # JST - core session monitoring starts
 SESSION_END_HOUR = 6      # JST - core session monitoring ends
@@ -40,23 +40,21 @@ class MarketStatus(str, Enum):
     POST = "POST"     # DST: 05:00-08:59 JST / STD: 06:00-09:59 JST
 
 
-# Market-hours boundary sets in minutes-of-day (JST).
+class _MarketHours(NamedTuple):
+    """Market session boundaries in minutes-of-day (JST)."""
+    pre_start: int
+    rth_start: int
+    rth_end: int
+    post_end: int
+
+
 # Derived from NY local times:
 #   PRE 04:00-09:29, RTH 09:30-15:59, POST 16:00-19:59 (NY local)
 #   EDT (UTC-4): PRE 17:00, RTH 22:30-04:59, POST 05:00-08:59 JST
-#   EST (UTC-5): PRE 18:00, RTH 23:30-05:59, POST 06:00-09:59 JST
-_DST_HOURS = {
-    "pre_start": 17 * 60,          # 17:00
-    "rth_start": 22 * 60 + 30,     # 22:30
-    "rth_end": 5 * 60,             # 05:00
-    "post_end": 9 * 60,            # 09:00
-}
-_STD_HOURS = {
-    "pre_start": 18 * 60,          # 18:00
-    "rth_start": 23 * 60 + 30,     # 23:30
-    "rth_end": 6 * 60,             # 06:00
-    "post_end": 10 * 60,           # 10:00
-}
+_DST = _MarketHours(pre_start=17 * 60, rth_start=22 * 60 + 30,
+                     rth_end=5 * 60, post_end=9 * 60)
+# EST (UTC-5) is 1h behind EDT, so all JST boundaries shift +60 min.
+_STD = _MarketHours(*(v + 60 for v in _DST))
 
 
 def now_jst() -> datetime:
@@ -114,17 +112,6 @@ def session_window(trade_date: str) -> tuple[str, str]:
     )
 
 
-def load_holidays(path: Path | str | None = None) -> dict[str, str]:
-    """Load US market holidays from JSON file.
-
-    Returns a dict mapping ``"YYYY-MM-DD"`` to holiday name string.
-    """
-    holidays_path = Path(path) if path else HOLIDAYS_PATH
-    with open(holidays_path) as f:
-        data = json.load(f)
-    return data["holidays"]
-
-
 def is_holiday(date_str: str, holidays: dict[str, str] | None = None) -> bool:
     """Return True if *date_str* (YYYY-MM-DD) is a US market holiday."""
     if holidays is None:
@@ -132,16 +119,18 @@ def is_holiday(date_str: str, holidays: dict[str, str] | None = None) -> bool:
     return date_str in holidays
 
 
-def _is_us_dst(jst_dt: datetime) -> bool:
-    """Return True if US DST (EDT) is active on the calendar date of *jst_dt*.
-
-    Uses ``zoneinfo`` to inspect the UTC offset of the local NY date
-    corresponding to the given JST instant. Local noon avoids the 02:00
-    DST transition ambiguity.
-    """
-    ny = jst_dt.astimezone(_NY_TZ)
-    noon = datetime(ny.year, ny.month, ny.day, 12, 0, tzinfo=_NY_TZ)
+@lru_cache(maxsize=400)
+def _is_ny_dst(ny_date_str: str) -> bool:
+    """Return True if US DST (EDT) is active on the given NY calendar date."""
+    d = datetime.strptime(ny_date_str, "%Y-%m-%d")
+    noon = datetime(d.year, d.month, d.day, 12, 0, tzinfo=_NY_TZ)
     return bool(noon.dst())
+
+
+def _is_us_dst(jst_dt: datetime) -> bool:
+    """Return True if US DST (EDT) is active on the NY date of *jst_dt*."""
+    ny = jst_dt.astimezone(_NY_TZ)
+    return _is_ny_dst(f"{ny.year:04d}-{ny.month:02d}-{ny.day:02d}")
 
 
 def get_market_status(now: datetime | None = None) -> MarketStatus:
@@ -153,15 +142,15 @@ def get_market_status(now: datetime | None = None) -> MarketStatus:
     """
     now = _resolve_jst(now)
     wd = now.weekday()  # 0=Mon ... 6=Sun
-    h = _DST_HOURS if _is_us_dst(now) else _STD_HOURS
+    h = _DST if _is_us_dst(now) else _STD
     m = now.hour * 60 + now.minute
 
     # RTH always spans midnight: pre-midnight (Mon-Fri) + post-midnight (Tue-Sat)
-    if (wd <= 4 and m >= h["rth_start"]) or (1 <= wd <= 5 and m < h["rth_end"]):
+    if (wd <= 4 and m >= h.rth_start) or (1 <= wd <= 5 and m < h.rth_end):
         return MarketStatus.RTH
-    if wd <= 4 and h["pre_start"] <= m < h["rth_start"]:
+    if wd <= 4 and h.pre_start <= m < h.rth_start:
         return MarketStatus.PRE
-    if 1 <= wd <= 5 and h["rth_end"] <= m < h["post_end"]:
+    if 1 <= wd <= 5 and h.rth_end <= m < h.post_end:
         return MarketStatus.POST
     return MarketStatus.CLOSED
 
@@ -171,14 +160,20 @@ def is_us_equity_session_open(now: datetime | None = None) -> bool:
 
     Checks three conditions:
         1. Current time falls within core session hours (21:00-06:00 JST)
-        2. It is a weekday (Mon-Fri)
+        2. The resulting trade_date is a weekday (Mon-Fri)
         3. It is not a US market holiday
 
     Does NOT check broker connectivity or gateway health. That is
     the Runtime's responsibility.
     """
     now = _resolve_jst(now)
-    if now.weekday() >= 5:
-        return False
     td = current_trade_date(now)
-    return td is not None and not is_holiday(td)
+    if td is None:
+        return False
+    # Check weekday on the TRADE DATE, not the raw JST date.
+    # Saturday morning (00:00-06:00 JST) maps to Friday's trade_date,
+    # so the session is still open.
+    td_weekday = datetime.strptime(td, "%Y-%m-%d").weekday()
+    if td_weekday >= 5:
+        return False
+    return not is_holiday(td)

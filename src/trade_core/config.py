@@ -6,7 +6,9 @@ and the Python interpreter used for OpenD subprocess calls.
 
 from __future__ import annotations
 
+import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -73,10 +75,29 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
 
 def load_blocklist(path: Path | str | None = None) -> set[str]:
     """Return the set of all blocked symbols (broad + leverage ETFs)."""
-    bl_path = Path(path) if path else BLOCKLIST_PATH
+    return _load_blocklist(Path(path) if path else BLOCKLIST_PATH)
+
+
+@lru_cache(maxsize=None)
+def _load_blocklist(bl_path: Path) -> set[str]:
     with open(bl_path) as f:
         data = yaml.safe_load(f)
     symbols: set[str] = set()
     for key in ("broad_etfs", "leverage_etfs"):
         symbols.update(data.get(key, []))
     return symbols
+
+
+def load_holidays(path: Path | str | None = None) -> dict[str, str]:
+    """Load US market holidays from JSON.
+
+    Returns a dict mapping ``"YYYY-MM-DD"`` to holiday name string.
+    """
+    return _load_holidays(Path(path) if path else HOLIDAYS_PATH)
+
+
+@lru_cache(maxsize=None)
+def _load_holidays(holidays_path: Path) -> dict[str, str]:
+    with open(holidays_path) as f:
+        data = json.load(f)
+    return data["holidays"]

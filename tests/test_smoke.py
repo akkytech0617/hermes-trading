@@ -1,5 +1,7 @@
 """Smoke test: verify trade-core package imports and basic invariants hold."""
 
+import pytest
+
 import trade_core
 from trade_core.env import EnvironmentError_, assert_env_allowed
 
@@ -15,25 +17,27 @@ def test_import_succeeds():
     import trade_core.env  # noqa: F401
 
 
-def test_simulate_allowed():
-    assert assert_env_allowed("SIMULATE") == "SIMULATE"
+@pytest.mark.parametrize("env,unlock,should_raise", [
+    ("SIMULATE", False, False),
+    ("REAL", False, True),
+    ("REAL", True, False),
+    ("PAPER", False, True),
+])
+def test_env_validation(env, unlock, should_raise):
+    if should_raise:
+        with pytest.raises(EnvironmentError_):
+            assert_env_allowed(env, cli_unlock_real=unlock)
+    else:
+        assert assert_env_allowed(env, cli_unlock_real=unlock) == env
 
 
-def test_real_without_unlock_raises():
-    try:
-        assert_env_allowed("REAL", cli_unlock_real=False)
-        assert False, "should have raised"
-    except EnvironmentError_:
-        pass
+def test_env_case_sensitive():
+    """Lowercase 'simulate' is rejected (case-sensitive matching)."""
+    with pytest.raises(EnvironmentError_, match="Unknown env"):
+        assert_env_allowed("simulate")
 
 
-def test_real_with_unlock_allowed():
-    assert assert_env_allowed("REAL", cli_unlock_real=True) == "REAL"
-
-
-def test_unknown_env_raises():
-    try:
-        assert_env_allowed("PAPER")
-        assert False, "should have raised"
-    except EnvironmentError_:
-        pass
+def test_env_empty_string():
+    """Empty string env raises error."""
+    with pytest.raises(EnvironmentError_, match="Unknown env"):
+        assert_env_allowed("")
