@@ -1,13 +1,18 @@
-.state/
-*.sqlite3
-*.sqlite3-*
-.venv/
-venv/
+# Python
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.mypy_cache/
-.env
 *.egg-info/
-dist/
-build/
+*.egg-link/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Runtime data
+.state/
+
+# Editor
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

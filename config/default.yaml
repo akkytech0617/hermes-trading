@@ -1,0 +1,41 @@
+# trade-core default configuration
+# Overrides via env vars or CLI flags (see config.py)
+
+env: SIMULATE
+
+runtime:
+  cycle_sec: 120
+  stale_intent_sec: 900
+
+risk:
+  max_positions: 3
+  one_trade_cap: 0.05      # provisional
+  forced_dd_pct: -10.0
+  allow_short: false
+  allow_leverage: false
+
+policy:
+  max_active: 3
+  capital_split: equal
+
+universe:
+  block_broad_etfs: [VTI, VT, SPY, QQQ, IWB, ITOT]
+  block_leverage_etfs: [TQQQ, SQQQ, SOXL, SOXS, UPRO, SPXU, TNA, TZA]
+
+notify:
+  daily_summary: true
+  dry_run: true             # log only by default; token required to send
+
+# OpenD broker adapter (subprocess to legacy scripts)
+broker:
+  opend_scripts_dir: null   # null = use default legacy path
+  opend_host: "127.0.0.1"
+  opend_port: 11111
+  marketish_slip: 0.005     # SELL limit offset fraction from last price
+
+# SQLite ledger path (null = default .state/ledger.sqlite3)
+ledger:
+  db_path: null
+
+# Python interpreter for OpenD subprocess calls (null = auto-detect hermes venv)
+python_path: null

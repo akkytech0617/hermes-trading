@@ -4,8 +4,8 @@ Track work packages from `03-implementation-playbook.md`.
 
 | WP | Title | Status | Notes |
 |----|-------|--------|-------|
-| 0 | Repo skeleton | NOT_STARTED | |
-| 1 | trade_date / session / config | NOT_STARTED | |
+| 0 | Repo skeleton | DONE | pyproject.toml, package layout, config, tests, docs stubs, hermes venv shared |
+| 1 | trade_date / session / config | DONE | timebase.py: current_trade_date, session_window, get_market_status (DST-aware), is_us_equity_session_open, holidays. 27 new tests green |
 | 2 | Ledger SQLite | NOT_STARTED | |
 | 3 | Domain rules | NOT_STARTED | |
 | 4 | Broker port + Fake | NOT_STARTED | |
@@ -16,4 +16,4 @@ Track work packages from `03-implementation-playbook.md`.
 
 Status values: `NOT_STARTED` | `IN_PROGRESS` | `DONE` | `BLOCKED`
 
-Last updated: 2026-07-09 (repo bootstrap, docs only)
+Last updated: 2026-07-09 (WP1 done)

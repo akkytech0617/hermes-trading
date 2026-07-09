@@ -2,7 +2,7 @@
 
 Autonomous SIMULATE trading core for Hermes Agent.
 
-**Status:** repository bootstrap — documentation placed, implementation not started.
+**Status:** WP0 complete (repo skeleton + environment). Implementation WP1+ pending.
 
 ## Design docs (start here)
 
@@ -26,13 +26,34 @@ Implementation agents must follow:
 ```
 trade-core/
   README.md
-  docs/           # requirements, design, playbook, status
-  config/         # (to be filled in WP0–1)
-  src/trade_core/ # (to be filled per playbook)
-  jobs/
-  tests/
-  .state/         # runtime data (gitignored later)
+  pyproject.toml          # package + pytest config
+  config/                 # default.yaml, symbols_blocklist.yaml, holidays
+  src/trade_core/         # source package
+  jobs/                   # opend-start.sh, opend-stop.sh, future job scripts
+  tests/                  # pytest test suite
+  docs/                   # requirements, design, playbook, status
+  .state/                 # runtime data (ledger.sqlite3, gitignored)
 ```
+
+## Environment
+
+- **Repository path:** `~/.hermes/scripts/trade-core`
+- **Python:** shares the Hermes Agent venv (`~/.hermes/hermes-agent/venv/`, Python 3.11).
+  No separate venv is created.
+- **Install (editable):**
+  ```bash
+  cd ~/.hermes/scripts/trade-core
+  ~/.hermes/hermes-agent/venv/bin/pip install -e .
+  ```
+- **Run tests:**
+  ```bash
+  ~/.hermes/hermes-agent/venv/bin/python -m pytest -q
+  ```
+- **OpenD scripts:** referenced from legacy path (not copied):
+  `~/.hermes/scripts/trading/opend-skills/skills/futuapi/scripts`
+  Override via `OPEND_SCRIPTS_DIR` env var.
+
+See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for full setup and operational details.
 
 ## Legacy catalog (read-only source of parts)
 
