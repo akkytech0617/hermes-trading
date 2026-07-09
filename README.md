@@ -10,7 +10,8 @@ See [`docs/README.md`](docs/README.md).
 
 Implementation agents must follow:
 
-[`docs/03-implementation-playbook.md`](docs/03-implementation-playbook.md)
+1. [`docs/03-implementation-playbook.md`](docs/03-implementation-playbook.md) — WP order & DoD  
+2. [`docs/04-reuse-migration-playbook.md`](docs/04-reuse-migration-playbook.md) — which legacy files to copy/extract and how
 
 ## Hard rules
 
@@ -39,4 +40,4 @@ trade-core/
 
 ## Next step
 
-Execute **WP0** in `docs/03-implementation-playbook.md`.
+Execute **WP0** in `docs/03-implementation-playbook.md`, using `docs/04-reuse-migration-playbook.md` for any legacy port.

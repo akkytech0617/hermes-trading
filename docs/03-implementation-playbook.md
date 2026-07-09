@@ -61,7 +61,17 @@
 - デフォルト REAL
 - 毎判断 Slack
 
-### 0.5 完了のグローバル定義（プロジェクト）
+### 0.5 既存流用
+
+流用・移植のファイル単位レシピは別紙:
+
+- [`04-reuse-migration-playbook.md`](04-reuse-migration-playbook.md)
+
+P/A 部品は **必ず 04 の RM-xx を読んでから** 対応する。概要だけの 02 Part B だけで実装しない。
+
+OpenD scripts は既定で LEGACY を path 参照（コピーしない）。詳細は 04 §0.4。
+
+### 0.6 完了のグローバル定義（プロジェクト）
 
 全 WP0–7 完了 かつ:
 

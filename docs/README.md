@@ -10,6 +10,7 @@
 | 1 | [01-minimal-design.md](01-minimal-design.md) | 最小設計図 |
 | 2 | [02-architecture-decisions-and-detailed-design.md](02-architecture-decisions-and-detailed-design.md) | 方式決定・流用・詳細設計 |
 | 3 | [03-implementation-playbook.md](03-implementation-playbook.md) | **実装手順書（WP0–8）** ← 実装はこれに従う |
+| 4 | [04-reuse-migration-playbook.md](04-reuse-migration-playbook.md) | **既存部品の移植レシピ（RM-01–15）** ← 流用時は必読 |
 
 ## 参考
 
