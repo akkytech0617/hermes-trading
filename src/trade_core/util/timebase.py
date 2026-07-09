@@ -64,6 +64,15 @@ def now_jst() -> datetime:
     return datetime.now(JST)
 
 
+def _resolve_jst(now: datetime | None = None) -> datetime:
+    """Ensure *now* is a JST-aware datetime (defaults to current time)."""
+    if now is None:
+        return now_jst()
+    if now.tzinfo is None:
+        return now.replace(tzinfo=JST)
+    return now
+
+
 def current_trade_date(now: datetime | None = None) -> str | None:
     """Map a JST timestamp to the US trading session's logical date.
 
@@ -77,20 +86,14 @@ def current_trade_date(now: datetime | None = None) -> str | None:
     All daily queries must call this function instead of using
     ``datetime.now().date()`` directly.
     """
-    if now is None:
-        now = now_jst()
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=JST)
+    now = _resolve_jst(now)
+    h = now.hour
 
-    hour = now.hour
-
-    if SESSION_START_HOUR <= hour < 24:
+    if h >= SESSION_START_HOUR:
         return now.strftime("%Y-%m-%d")
-    elif 0 <= hour < SESSION_END_HOUR:
-        yesterday = now - timedelta(days=1)
-        return yesterday.strftime("%Y-%m-%d")
-    else:
-        return None
+    if h < SESSION_END_HOUR:
+        return (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    return None
 
 
 def session_window(trade_date: str) -> tuple[str, str]:
@@ -136,12 +139,9 @@ def _is_us_dst(jst_dt: datetime) -> bool:
     corresponding to the given JST instant. Local noon avoids the 02:00
     DST transition ambiguity.
     """
-    ny_aware = jst_dt.astimezone(_NY_TZ)
-    ny_noon = datetime(
-        ny_aware.year, ny_aware.month, ny_aware.day, 12, 0,
-        tzinfo=_NY_TZ,
-    )
-    return ny_noon.dst() is not None and ny_noon.dst().total_seconds() != 0
+    ny = jst_dt.astimezone(_NY_TZ)
+    noon = datetime(ny.year, ny.month, ny.day, 12, 0, tzinfo=_NY_TZ)
+    return bool(noon.dst())
 
 
 def get_market_status(now: datetime | None = None) -> MarketStatus:
@@ -151,39 +151,18 @@ def get_market_status(now: datetime | None = None) -> MarketStatus:
       * Summer (EDT): RTH 22:30-05:00 JST
       * Winter (EST): RTH 23:30-06:00 JST
     """
-    if now is None:
-        now = now_jst()
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=JST)
-
+    now = _resolve_jst(now)
     wd = now.weekday()  # 0=Mon ... 6=Sun
-    hours = _DST_HOURS if _is_us_dst(now) else _STD_HOURS
-    now_min = now.hour * 60 + now.minute
+    h = _DST_HOURS if _is_us_dst(now) else _STD_HOURS
+    m = now.hour * 60 + now.minute
 
-    pre_start = hours["pre_start"]
-    rth_start = hours["rth_start"]
-    rth_end = hours["rth_end"]
-    post_end = hours["post_end"]
-
-    is_session_day = wd <= 4              # Mon-Fri
-    is_day_after_session = 1 <= wd <= 5   # Tue-Sat
-
-    # RTH spans midnight (e.g. 22:30 -> 05:00), so split into two ranges.
-    if rth_start > rth_end:
-        if is_session_day and now_min >= rth_start:
-            return MarketStatus.RTH
-        if is_day_after_session and now_min < rth_end:
-            return MarketStatus.RTH
-    else:
-        if is_session_day and rth_start <= now_min < rth_end:
-            return MarketStatus.RTH
-
-    if is_session_day and pre_start <= now_min < rth_start:
+    # RTH always spans midnight: pre-midnight (Mon-Fri) + post-midnight (Tue-Sat)
+    if (wd <= 4 and m >= h["rth_start"]) or (1 <= wd <= 5 and m < h["rth_end"]):
+        return MarketStatus.RTH
+    if wd <= 4 and h["pre_start"] <= m < h["rth_start"]:
         return MarketStatus.PRE
-
-    if is_day_after_session and rth_end <= now_min < post_end:
+    if 1 <= wd <= 5 and h["rth_end"] <= m < h["post_end"]:
         return MarketStatus.POST
-
     return MarketStatus.CLOSED
 
 
@@ -198,19 +177,8 @@ def is_us_equity_session_open(now: datetime | None = None) -> bool:
     Does NOT check broker connectivity or gateway health. That is
     the Runtime's responsibility.
     """
-    if now is None:
-        now = now_jst()
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=JST)
-
+    now = _resolve_jst(now)
     if now.weekday() >= 5:
         return False
-
-    trade_date = current_trade_date(now)
-    if trade_date is None:
-        return False
-
-    if is_holiday(trade_date):
-        return False
-
-    return True
+    td = current_trade_date(now)
+    return td is not None and not is_holiday(td)
