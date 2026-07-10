@@ -9,15 +9,26 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from trade_core.domain.intent import IntentStatus, OrderStyle, P3_BUY, Side
 from trade_core.ledger.db import get_connection
 
-# ── Intent status state machine ──────────────────────────────────────────────
+# ── Intent status state machine (uses domain constants as single source) ────
 
-_TERMINAL_STATUSES = frozenset({"filled", "rejected", "cancelled", "expired"})
+_TERMINAL_STATUSES = frozenset({
+    IntentStatus.FILLED,
+    IntentStatus.REJECTED,
+    IntentStatus.CANCELLED,
+    IntentStatus.EXPIRED,
+})
 
 _TRANSITIONS: dict[str, frozenset[str]] = {
-    "pending": frozenset({"submitted", "cancelled"}),
-    "submitted": frozenset({"filled", "rejected", "cancelled", "expired"}),
+    IntentStatus.PENDING: frozenset({IntentStatus.SUBMITTED, IntentStatus.CANCELLED}),
+    IntentStatus.SUBMITTED: frozenset({
+        IntentStatus.FILLED,
+        IntentStatus.REJECTED,
+        IntentStatus.CANCELLED,
+        IntentStatus.EXPIRED,
+    }),
 }
 
 
@@ -130,9 +141,9 @@ class LedgerRepository:
         symbol: str,
         side: str,
         qty: float,
-        priority: int = 3,
-        status: str = "pending",
-        order_style: str = "LIMIT",
+        priority: int = P3_BUY,
+        status: str = IntentStatus.PENDING,
+        order_style: str = OrderStyle.LIMIT,
         limit_price: float | None = None,
         reason_code: str = "",
         reason_text: str = "",
@@ -152,8 +163,9 @@ class LedgerRepository:
     def list_pending_intents(self) -> list[sqlite3.Row]:
         """Return pending intents ordered by priority (P0 first), then ts."""
         return self._conn.execute(
-            """SELECT * FROM intents WHERE status = 'pending'
-               ORDER BY priority ASC, ts ASC"""
+            """SELECT * FROM intents WHERE status = ?
+               ORDER BY priority ASC, ts ASC""",
+            (IntentStatus.PENDING,),
         ).fetchall()
 
     def update_intent_status(
@@ -266,7 +278,7 @@ class LedgerRepository:
             "SELECT qty, avg_cost, status FROM positions WHERE symbol = ?", (symbol,)
         ).fetchone()
 
-        if side.upper() == "BUY":
+        if side.upper() == Side.BUY:
             if row is None or row["status"] == "closed":
                 self._conn.execute(
                     """INSERT INTO positions (symbol, qty, avg_cost, policy_id, status)
@@ -285,7 +297,7 @@ class LedgerRepository:
                     """UPDATE positions SET qty=?, avg_cost=? WHERE symbol=?""",
                     (new_qty, new_avg, symbol),
                 )
-        elif side.upper() == "SELL":
+        elif side.upper() == Side.SELL:
             if row is None or row["qty"] <= 0:
                 raise ValueError(
                     f"Cannot SELL {symbol}: no open position"

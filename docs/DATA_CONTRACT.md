@@ -89,6 +89,39 @@ Any transition not in this list raises `ValueError` from `update_intent_status()
 - `idx_intents_symbol_status` ON intents(symbol, status)
 - `idx_observations_trade_date` ON observations(trade_date)
 
+## Domain Pure Functions (WP3 implemented)
+
+### Force-close threshold
+
+```python
+should_force_close(avg_cost, last_price, threshold_pct=-10.0) -> bool
+# pnl_pct = (last_price - avg_cost) / avg_cost * 100
+# Returns True when pnl_pct <= threshold_pct
+```
+
+### BUY sizing (design doc C5.4)
+
+```text
+max_loss_cash = portfolio_value * one_trade_cap (default 5%)
+qty_by_risk   = floor(max_loss_cash / (entry_price * hard_dd (default 10%)))
+qty_by_cash   = floor(cash * capital_share / entry_price)
+result        = max(0, min(qty_by_risk, qty_by_cash))
+```
+
+Note: `capital_share` clamps cash allocation only (not the risk cap).
+Per-policy risk adjustment is done by lowering `one_trade_cap` at the call site.
+
+### Safety precheck rules (short-circuit order)
+
+1. `qty <= 0` -> Deny
+2. Side not BUY/SELL -> Deny
+3. Symbol in blocklist (ticker root, `US.` prefix stripped) -> Deny
+4. SELL: not held or oversell (qty > held) -> Deny
+5. BUY: new symbol when `len(positions) >= max_positions` -> Deny
+6. All passed -> Allow
+
+SELL intents are never size-limited by the precheck (notional size does not affect safety).
+
 ## JSON Schemas (WP6 will implement)
 
 ### observation (write from Research job)

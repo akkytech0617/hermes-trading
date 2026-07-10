@@ -107,6 +107,11 @@ and the code-validator droid should enforce them.
 - [2026-07-09] **Test boundary values**: For time/status/quantity logic, test exact boundaries (e.g. 23:29 vs 23:30 for RTH start), not just representative values. Source: WP2 coverage gap analysis.
 - [2026-07-09] **Test env var overrides**: Config functions with env var fallbacks must be tested with monkeypatch to verify the override path works. Source: WP2 coverage gap analysis.
 - [2026-07-09] **Test CLI exit codes**: CLI entry points must be tested for all branches: no-args, known command, unknown command (SystemExit), and nested subcommand fallback. Source: WP2 coverage gap analysis.
+- [2026-07-10] **Domain constants as single source of truth**: When domain types (enums, priority constants) are defined in `domain/`, all other layers (repository, runtime, CLI) must import from there, not hardcode string literals. Source: WP3 simplify review (reuse + quality).
+- [2026-07-10] **str-Enum for string constants**: Use `class X(str, Enum)` (not plain class with str attributes) for all domain string constants, matching the existing `MarketStatus(str, Enum)` pattern. `str, Enum` gives `Side.BUY == "BUY"` for free. Source: WP3 quality review.
+- [2026-07-10] **Module-level sentinels for hot-path defaults**: For pure functions called per-cycle, use module-level `frozenset()` sentinels for default collection arguments instead of `arg or set()` which allocates per call. Source: WP3 efficiency review.
+- [2026-07-10] **Guard division parameters**: Pure functions with division must guard ALL divisors (`<= 0` check), not just the most obvious one. E.g. `max_qty_for_buy` must guard `entry_price`, `portfolio_value`, AND `hard_dd`. Source: WP3 code-validator review.
+- [2026-07-10] **Package re-exports**: Domain packages should re-export public types from `__init__.py` so callers can `from trade_core.domain import Intent` instead of deep imports. Source: WP3 quality review.
 
 ## Completion
 
