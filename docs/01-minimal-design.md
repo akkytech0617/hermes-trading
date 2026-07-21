@@ -44,11 +44,12 @@
 
 ```
                     ┌─────────────────────────────┐
-                    │  Human Controls             │
-                    │  pause / resume             │
-                    │  force-close all            │
-                    │  override params/rules      │
-                    │  approve dangerous changes  │
+                    │  Human / WP9 Operations     │
+                    │  stop (cron + SIGTERM)       │
+                    │  force-close all|symbol      │
+                    │  override params/rules       │
+                    │  approve dangerous changes   │
+                    │  rollback / backup / restore │
                     └─────────────┬───────────────┘
                                   │
 ┌──────────────┐   features    ┌──▼──────────┐   intents    ┌─────────────┐
@@ -175,31 +176,40 @@ rollback_ref?
 
 ## 5. メインループ（1営業セッション）
 
-時間は例。実装は config 化。
+システムは通常運用（WP5〜WP8）と運用・保守（WP9）の 2 系統に分かれる。
+通常運用は常駐 Runtime と Hermes 定期ジョブの 2 層で構成する。
+
+### 5.1 常駐 Runtime cycle（LLM なし・決定論的）
+
+cron が Runtime を開始・停止し、Runtime は SIGTERM 受信時に実行中 cycle を
+終えて終了する。cycle 順序:
 
 ```
-直前/開始前
-  1) Boot: 休場判定、pause確認、OpenD/アカウント健全性
-  2) Reconcile: ブローカーポジション ⇔ Ledger を突合（差分は異常）
-
-セッション中（例: 数分〜十数分周期の Cycle）
-  3) Research tick（軽量）: 価格・アラート・必要ならニュース差分
-  4) Safety scan（毎 Cycle・LLMなし）:
-       - 含み損 ≤ -10% → forced SELL intent を Queue へ
-  5) Policy tick（活性ポリシーごと、間隔は params）:
-       - Observation + Ledger を見て BUY/SELL/HOLD 意図
-  6) Drain Intent Queue（確定的）:
-       Safety 再チェック → Executor → 結果を Ledger
-  7) 未消化 pending の年齢監視 → 異常
-
-セッション後
-  8) Measure: 日次サマリ（成績、意図消化率、エラー）
-  9) Improve（日次軽量 or 週次本格）:
-       - 案生成 → safe は apply+version / dangerous は human 待ち
-  10) 通知: 日次サマリ。異常のみ割り込み
+1. quote（universe + open positions の価格取得）
+2. reconcile（ブローカーポジション ⇔ Ledger 突合、差異は記録して BUY gate）
+3. Safety scan（毎 Cycle・LLMなし）:
+     - 含み損 ≤ -10% → forced SELL intent を Queue へ
+4. intent drain（priority 順: forced > sell > buy、発注直前に BUY clamp 再検証）
+5. order poll（submitted order の継続 poll）
+6. heartbeat + metrics
 ```
 
-### ループ1回の完了条件（要件の操作的定義）
+Runtime は LLM を呼ばず、Ledger 更新は Repository API のみに限定する。
+価格記録は専用 `market_snapshots` に保存し、Research observation と分離する。
+
+### 5.2 Hermes 定期ジョブ（AI）
+
+```
+セッション前 / セッション中（間隔は cron schedule）
+  Research: 構造化 Observation を Ledger へ書く
+  Policy:   活性ポリシーごとに Intent/HOLD を Ledger へ書く
+  Measure:  日次成績集計（trades, performance_snapshots）
+  Improve:  safe は新 version 自動適用 / dangerous は awaiting_human
+```
+
+Hermes ジョブは OpenD を直接叩かず、Ledger 契約経由のみ。
+
+### 5.3 ループ1回の完了条件
 
 1. Research: その期間の Observation が Ledger にある  
 2. Decide: Intent または HOLD 記録がある  
@@ -309,14 +319,20 @@ dangerous（自動禁止・人間承認）:
 
 判断ごとの通知はしない。
 
-### C9 Human Control API（最小）
+### C9 Human / WP9 Operations API
 
-- pause / resume  
-- force-close-all（全銘柄 SELL forced intents）  
-- set-param / set-policy-status  
-- approve-dangerous-change  
+`pause` / `resume` は廃止。通常停止は cron 停止と graceful SIGTERM。
 
+- stop（cron 停止 + graceful SIGTERM）
+- force-close --all | --symbol（全銘柄または指定銘柄の SELL forced intents）
+- set-param / set-policy-status（監査付き）
+- approve-dangerous-change
+- rollback / backup / restore
+- diagnostics（job failure, Runtime anomaly, loop, intent, position, performance）
+
+全更新操作に idempotency key、JSON output、exit code、audit row を定義する。
 CLI または確定スクリプトでよい。チャット合意だけに依存しない。
+詳細は WP9。
 
 ---
 
@@ -346,7 +362,7 @@ CLI または確定スクリプトでよい。チャット合意だけに依存�
 4. **Research → Observation 書く Hermes ジョブ 1本**  
 5. **Policy → Intent 書く Hermes ジョブ 1本**（最初は policy 1本でも可。枠は2–3対応）  
 6. **日次 Measure + Improve ジョブ**（no_change 可）  
-7. **Human pause / force-close**  
+7. **Human stop / force-close**（WP9 で拡張: rollback, backup/restore, diagnostics）
 8. **ループ完走カウンタとフェーズ1判定表示**
 
 **意図的に後回し:**
@@ -399,7 +415,7 @@ intents_stale: N
 open_positions: N
 forced_closes_today: N
 consecutive_no_change: N
-system: running|paused|error
+system: running|stopped|error
 ```
 
 `loops_completed == 3` かつ致命 anomaly なし → フェーズ1完了レビュー。

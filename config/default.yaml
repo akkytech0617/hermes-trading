@@ -1,41 +1,59 @@
-# trade-core default configuration
-# Overrides via env vars or CLI flags (see config.py)
+# trade-core の既定設定
+# 一部の値は環境変数または CLI 引数で上書きできる（config.py 参照）
 
+# 取引環境。フェーズ1は SIMULATE のみ許可する
 env: SIMULATE
 
 runtime:
+  # Runtime の実行間隔（秒）
   cycle_sec: 120
+  # 未処理 Intent を異常とみなすまでの時間（秒）
   stale_intent_sec: 900
 
 risk:
+  # 同時に保有できる銘柄数の上限
   max_positions: 3
-  one_trade_cap: 0.05      # provisional
+  # 1取引で許容する想定損失の総資産比率（暫定値）
+  one_trade_cap: 0.05
+  # 強制決済を発動する含み損率（%）
   forced_dd_pct: -10.0
+  # 空売りを許可するか
   allow_short: false
+  # レバレッジ商品を許可するか
   allow_leverage: false
 
 policy:
+  # 同時に有効化できるポリシー数の上限
   max_active: 3
+  # 有効なポリシー間の資金配分方式
   capital_split: equal
 
 universe:
+  # 売買を禁止する広域ETF
   block_broad_etfs: [VTI, VT, SPY, QQQ, IWB, ITOT]
+  # 売買を禁止するレバレッジETF
   block_leverage_etfs: [TQQQ, SQQQ, SOXL, SOXS, UPRO, SPXU, TNA, TZA]
 
 notify:
+  # 日次サマリを生成するか
   daily_summary: true
-  dry_run: true             # log only by default; token required to send
+  # true の場合は送信せずログ出力のみとする
+  dry_run: true
 
-# OpenD broker adapter (subprocess to legacy scripts)
+# OpenD Broker アダプター設定（既存スクリプトをサブプロセスで呼び出す）
 broker:
-  opend_scripts_dir: null   # null = use default legacy path
+  # OpenD スクリプトの配置先。null の場合は既定の旧システムパスを使う
+  opend_scripts_dir: null
+  # OpenD の接続先ホスト
   opend_host: "127.0.0.1"
+  # OpenD の接続先ポート
   opend_port: 11111
-  marketish_slip: 0.005     # SELL limit offset fraction from last price
+  # MARKETISH SELL の指値を最新価格から下げる比率
+  marketish_slip: 0.005
 
-# SQLite ledger path (null = default .state/ledger.sqlite3)
+# SQLite Ledger のパス。null の場合は .state/ledger.sqlite3 を使う
 ledger:
   db_path: null
 
-# Python interpreter for OpenD subprocess calls (null = auto-detect hermes venv)
+# OpenD サブプロセス用 Python。null の場合は Hermes venv を自動選択する
 python_path: null

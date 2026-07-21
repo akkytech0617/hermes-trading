@@ -1,4 +1,4 @@
-"""Tests for the CLI entry point (cli.py)."""
+"""CLI エントリポイント（cli.py）のテスト。"""
 
 import json
 
@@ -8,7 +8,7 @@ from trade_core.cli import main
 
 
 def test_main_no_args_returns_1(capsys):
-    """No arguments -> exit 1, help printed to stderr."""
+    """引数なし → 終了コード 1、stderr にヘルプが出力される。"""
     rc = main([])
     assert rc == 1
     captured = capsys.readouterr()
@@ -16,7 +16,7 @@ def test_main_no_args_returns_1(capsys):
 
 
 def test_main_version_flag(capsys):
-    """--version -> exit 0, version string printed."""
+    """--version → 終了コード 0、バージョン文字列が出力される。"""
     rc = main(["--version"])
     assert rc == 0
     captured = capsys.readouterr()
@@ -24,23 +24,30 @@ def test_main_version_flag(capsys):
 
 
 def test_main_status_command(capsys):
-    """status subcommand -> exit 0, valid JSON output."""
+    """status サブコマンド → 終了コード 0、有効な JSON が出力される。"""
     rc = main(["status"])
     assert rc == 0
     captured = capsys.readouterr()
     data = json.loads(captured.out)
     assert data["version"] == "0.1.0"
-    assert "paused" in data
+    assert "paused" not in data
 
 
 def test_main_ledger_without_subcommand(capsys):
-    """ledger without subcommand -> exit 1 (no func set)."""
+    """ledger サブコマンドなし → 終了コード 1（func が未設定）。"""
     rc = main(["ledger"])
     assert rc == 1
 
 
 def test_main_unknown_command(capsys):
-    """Unknown command -> SystemExit(2) from argparse."""
+    """不明なコマンド → argparse から SystemExit(2) が発生する。"""
     with pytest.raises(SystemExit) as exc_info:
         main(["nonexistent"])
+    assert exc_info.value.code == 2
+
+
+@pytest.mark.parametrize("command", [["pause"], ["resume"], ["runtime", "once"]])
+def test_removed_runtime_commands_are_rejected(command):
+    with pytest.raises(SystemExit) as exc_info:
+        main(command)
     assert exc_info.value.code == 2

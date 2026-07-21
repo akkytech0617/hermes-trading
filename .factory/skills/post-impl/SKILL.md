@@ -86,6 +86,14 @@ These conventions were discovered during post-impl reviews. Both the implementer
 and the code-validator droid should enforce them.
 
 ### Code conventions
+- [2026-07-20] **Japanese code documentation**: Write code comments and docstrings in Japanese. Keep identifiers, external specification names, and code examples unchanged when translation would reduce precision. Source: WP3 user review follow-up.
+- [2026-07-20] **Ruff validation**: Run `python -m ruff check .` and `python -m ruff format --check .` together with pytest before completing implementation. Source: WP3 user review follow-up.
+- [2026-07-20] **Integer-only quantities**: All share quantities (intents, orders, fills, positions) must be `int` with `CHECK (typeof(qty)='integer' AND qty > 0)` at DB level and `_validate_qty()` at Python level. `bool` must be explicitly excluded since `isinstance(True, int)` is True. Source: WP3.5 implementation.
+- [2026-07-20] **Symbol normalization at input boundaries**: All symbol inputs must pass through `normalize_symbol()` before DB write. The canonical form is `US.<TICKER>`. Blocklist comparison uses `ticker_root()` to strip the prefix. Source: WP3.5 implementation.
+- [2026-07-20] **Atomic fill recording**: Use `record_fill()` as the standard API for applying fills. It wraps fill insert, position update, order status, and intent status transition in a single `BEGIN IMMEDIATE` transaction. Overfill and oversell checks must be inside the transaction. Source: WP3.5 review finding (MEDIUM).
+- [2026-07-20] **Avoid duplicating position update logic**: `apply_fill_to_position()` should delegate to `_apply_fill_to_position_tx()` after normalization/validation, not duplicate the SQL. Source: WP3.5 simplify review.
+- [2026-07-20] **Extract shared SUM queries**: When the same aggregate query appears in multiple methods (e.g. cumulative fill sum in `get_fill_progress` and `record_fill`), extract a private helper (`_sum_filled_qty`). Source: WP3.5 simplify review.
+- [2026-07-20] **Index foreign key join columns**: Add indexes on FK columns used in JOIN/WHERE (e.g. `fills.order_id`, `orders.intent_id`) to avoid SCAN on growing tables. Source: WP3.5 efficiency review.
 - [2026-07-09] **Config loaders centralized**: All file-loading functions (load_config, load_blocklist, load_holidays) belong in `config.py`, not scattered across modules. Source: WP1 simplify review.
 - [2026-07-09] **Cache hot-path file reads**: Use `@lru_cache` for functions that read config/holiday/blocklist files, since they are called repeatedly in the Runtime loop. Source: WP1 efficiency review.
 - [2026-07-09] **Consistent timezone API**: Use `ZoneInfo` for all timezone objects, not the legacy `timezone(timedelta(...))` API. Source: WP1 quality review.

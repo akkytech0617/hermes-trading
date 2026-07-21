@@ -54,20 +54,21 @@
 
 ## A2. D2 段階ループ（Runtime）
 
-1 サイクル（推奨 interval: 60–180s、設定可）:
+cron が Runtime を開始・停止し、Runtime は SIGTERM 受信時に実行中 cycle を
+終えて終了する。1 サイクル（推奨 interval: 60–180s、設定可）:
 
 ```
-1. health / pause フラグ
-2. reconcile 軽量（必要時）
-3. fetch quotes (universe + open positions)
-4. record price snapshots
-5. Safety.scan → 必要なら forced SELL intents enqueue
-6. IntentQueue.drain (priority: forced > sell > buy)
-7. order status poll (in-flight)
-8. heartbeat + metrics
+1. quote（universe + open positions の価格取得）
+2. reconcile（ブローカーポジション ⇔ Ledger 突合、差異は記録して BUY gate）
+3. fetch quotes → market_snapshots へ記録（Research observation と分離）
+4. Safety.scan → 必要なら forced SELL intents enqueue
+5. IntentQueue.drain (priority: forced > sell > buy、BUY clamp 発注直前再検証)
+6. order status poll (in-flight)
+7. heartbeat + metrics
 ```
 
-**AI 呼び出しなし。**  
+**AI 呼び出しなし。** Ledger 更新は Repository API のみ。
+`pause` / `resume` は廃止。通常停止は cron 停止と graceful SIGTERM。
 Policy が書いた intent は次 drain で消化される。
 
 ---
@@ -270,7 +271,7 @@ trade-core/
       apply.py
       rollback.py
     human/
-      cli.py                    # pause, force-close, approve
+      cli.py                    # stop, force-close, approve, diagnostics
     notify/
       slack.py
     schedule/                   # optional helpers
@@ -315,7 +316,7 @@ trade-core/
 - 終端: filled | rejected | cancelled | expired  
 - pending が `stale_after_sec` 超: anomaly  
 - forced SELL は cancel しても **同内容を再 pending**（ポジが残る限り）  
-- BUY pending 中に Safety/ pause が立てば cancel 可  
+- BUY pending は cron 停止・SIGTERM 時に cancel 可
 
 **優先度**
 ```
@@ -420,9 +421,60 @@ fills: id, order_id, qty, px, ts
 ### positions（Ledger view or table）
 ```
 symbol PK
-qty, avg_cost, opened_at, policy_id NULL, status open|closed
+qty, avg_cost, opened_at, policy_id NULL, policy_version INT NULL, status open|closed
 ```
 ブローカーとズレたら reconcile anomaly。
+Position は建玉を作った Policy/version に帰属させ、別 Policy による同一銘柄への
+買い増しを禁止する。
+
+### market_snapshots（WP5）
+```
+id INTEGER PK
+ts TEXT
+trade_date TEXT
+symbol TEXT
+last REAL
+payload_json TEXT   -- その他 quote 情報
+```
+Runtime が記録する価格スナップショット。Research observation と分離。
+
+### trades（WP7）
+```
+id INTEGER PK
+intent_id_open TEXT, intent_id_close TEXT NULL
+symbol TEXT, qty INT
+entry_px REAL, exit_px REAL
+pnl_abs REAL, pnl_pct REAL
+holding_seconds INT
+exit_reason TEXT        -- ai|forced_dd|manual|target|other
+policy_id TEXT NULL, policy_version INT NULL
+ts TEXT
+```
+SELL ごとの実現損益・保有時間・exit reason・Policy/version。
+
+### job_runs（WP6）
+```
+id INTEGER PK
+job_name TEXT           -- research|policy|measure|improve
+run_id TEXT
+started_at TEXT
+finished_at TEXT NULL
+status TEXT             -- running|success|failed
+error_json TEXT NULL
+```
+Hermes job の開始・成功・失敗・構造化エラー記録。
+
+### performance_snapshots（WP7）
+```
+id INTEGER PK
+trade_date TEXT
+policy_id TEXT NULL
+policy_version INT NULL
+realized_pnl REAL
+trade_count INT
+win_rate REAL
+```
+Policy/version ごとの日次成績集計。
 
 ### improvements
 ```
@@ -438,7 +490,7 @@ completed INT, notes
 
 ### runtime_state
 ```
-key PK, value_json   -- paused, consecutive_no_change, last_heartbeat...
+key PK, value_json   -- consecutive_no_change, last_heartbeat, reconcile_drift_symbols...
 ```
 
 Indexes: intents(status, priority, ts), intents(symbol, status), observations(trade_date)
@@ -461,8 +513,10 @@ else: outside core; research/improve only or idle
 
 ### C5.1 プロセス
 - 単一 daemon: `trade-runtime`
+- cron が開始・停止し、SIGTERM 受信時に実行中 cycle を終えて終了（graceful shutdown）
 - lockfile で二重起動禁止
 - interval: config `runtime.cycle_sec` デフォルト 120
+- `pause` / `resume` は提供しない
 
 ### C5.2 Safety.scan アルゴリズム
 ```
@@ -482,9 +536,15 @@ notify once per symbol per breach episode (dedup)
 
 ### C5.3 drain アルゴリズム
 ```
-if runtime_state.paused: only allow P0/P1 sell; cancel pending BUY
 intents = repo.list_pending order by priority, ts
 for intent in intents:
+    # BUY clamp: 発注直前に max_qty_for_buy へ再クランプ
+    if intent.side == BUY:
+        intent.qty = min(intent.qty, max_qty_for_buy(...))
+        if intent.qty <= 0: intent → rejected; continue
+    # reconcile gate: 未解決銘柄の新規 BUY を禁止
+    if intent.side == BUY and symbol_has_reconcile_drift(intent.symbol):
+        intent → rejected; note=reconcile_drift; continue
     decision = safety.precheck(intent, portfolio_snapshot)
     if deny:
         intent → rejected; note=reason; continue
@@ -570,18 +630,24 @@ Hermes は JSON を生成して CLI に渡す。
 
 ---
 
-## C7. Human CLI
+## C7. Human / WP9 Operations CLI
+
+`pause` / `resume` は廃止。通常停止は cron 停止と graceful SIGTERM。
 
 ```
-trade-core pause
-trade-core resume
+trade-core stop                        # graceful SIGTERM
 trade-core force-close --all | --symbol US.NVDA
 trade-core policy set-status --id ... --status paused
 trade-core param set --key risk.one_trade_cap --value 0.05
 trade-core improve approve --id ...
 trade-core improve rollback --id ...
+trade-core backup / restore
+trade-core diagnostics [job|runtime|loop|intent|position|performance]
 trade-core status   # loops 0/3, pending, positions
 ```
+
+全更新操作に idempotency key、JSON output、exit code、audit row を定義する。
+詳細は WP9。
 
 ---
 
@@ -632,35 +698,35 @@ notify:
 
 ## C10. フェーズ1 垂直スライス（実装順・詳細）
 
-### Slice 0 — 箱
+詳細は `03-implementation-playbook.md` の WP5〜WP9 を参照。
+
+### Slice 0 — 箱（WP0-WP4 完了済み）
 - repo, package, config, logging, sqlite migration 01
 - `trade-core status`
 
-### Slice 1 — Intent→Fill（AI なし）
-- Human CLI で BUY/SELL intent 投入
-- Runtime drain + OpenD SIM
-- Ledger に order/fill/position
-**完了条件:** 手動 intent が fill まで一意に辿れる
+### Slice 1 — Runtime 実行基盤（WP5）
+- 常駐 Runtime cycle、graceful SIGTERM、market_snapshots
+- reconcile 検出、Safety scan、priority drain、order poll、heartbeat
+- BUY clamp（保存時 + 発注直前）、Policy 帰属、SIM only
+**完了条件:** synthetic Intent が `Intent → Order → Fill → Position` を完走
 
-### Slice 2 — Safety forced
-- 人工的に avg_cost と mock quote で -10% を起こすテスト
-- 本番相当: 低 stop シム
-**完了条件:** LLM なしで SELL intent 自動生成→終端
+### Slice 2 — Hermes Research/Policy 契約（WP6）
+- versioned JSON schema、context/write CLI、job_runs
+- Policy output 検証・BUY clamp・Policy 帰属・dedup
+**完了条件:** synthetic Research/Policy payload が契約経由で Ledger へ到達
 
-### Slice 3 — Research/Policy 接続
-- context export CLI
-- observation write / intents write
-- Hermes プロンプト（日本語）最小版
-**完了条件:** ジョブ成功が DB 行で検証可能
+### Slice 3 — Measure/Improve/戦略更新（WP7）
+- trades、performance_snapshots、loop_runs.completed 自動再計算
+- safe improvement 新 version 自動適用 / dangerous は awaiting_human
+**完了条件:** Fake 上で 1 feedback loop が完了
 
-### Slice 4 — Measure/Improve/ループカウンタ
-- daily_measure が loop_runs を埋める
-- improve no_change 経路
-**完了条件:** status で loops_completed が進む
+### Slice 4 — OpenD SIM 3-loop 実証（WP8）
+- OpenD SIM mapping、cron schedule 接続、3 loop 完了
+**完了条件:** `loop_runs.completed >= 3`、監査可能
 
-### Slice 5 — 運用 Soft launch
-- 旧 TM 停止下で N セッション
-- ループ 3 回でフェーズ1レビュー
+### Slice 5 — 運用・保守 API（WP9）
+- force-close、approve、rollback、backup/restore、diagnostics
+**完了条件:** Hermes が診断・承認済み操作を実行できる
 
 各 Slice は **テスト（単体+契約）がゲート**。文書完了はカウントしない。
 
@@ -672,7 +738,7 @@ notify:
 |----|------|
 | domain | Intent 状態遷移、sizing、trade_date |
 | ledger | migration, concurrent short tx |
-| safety | -10% enqueue, pause behavior |
+| safety | -10% enqueue, reconcile gate, BUY clamp |
 | drain | priority, reject reasons |
 | broker | fake adapter + optional live mark |
 | contract | JSON schema for obs/intents |

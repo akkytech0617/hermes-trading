@@ -1,12 +1,11 @@
-"""SQLite connection management and migration runner.
+"""SQLite 接続管理とマイグレーション実行器。
 
-RM-04 (EXTRACT) from legacy ``journal/db.py``.  Only the connection conventions
-and migration runner are ported.  The schema is entirely new (Intent-centric,
-defined in ``migrations/001_initial.sql``).
+RM-04 (EXTRACT) は旧 ``journal/db.py`` からの抽出。接続規約とマイグレーション実行器のみを移植した。
+スキーマは完全に新規で、インテントを中心に ``migrations/001_initial.sql`` で定義されている。
 
-Connection conventions:
-    - WAL mode, busy_timeout 5000ms, foreign_keys ON, synchronous NORMAL
-    - Schema managed via migrations/NNN_*.sql and schema_version table
+接続規約:
+    - WAL モード、busy_timeout 5000ms、foreign_keys ON、synchronous NORMAL
+    - スキーマは migrations/NNN_*.sql と schema_version テーブルで管理
 """
 
 from __future__ import annotations
@@ -22,14 +21,14 @@ _MIGRATION_RE = re.compile(r"^(\d{3})_.*\.sql$")
 
 
 def get_connection(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """Open a connection with standard PRAGMAs and all migrations applied.
+    """標準 PRAGMA を設定し、全マイグレーションを適用した接続を開く。
 
     Parameters
     ----------
     db_path:
-        Path to the SQLite file.  Defaults to the configured ledger path
-        (``config/default.yaml`` -> ``ledger.db_path``).  Use ``":memory:"``
-        for in-memory databases (testing).
+        SQLite ファイルのパス。指定がない場合は設定された ledger パス
+        （``config/default.yaml`` -> ``ledger.db_path``）を使用する。
+        インメモリデータベース（テスト用）には ``":memory:"`` を指定する。
     """
     path = str(db_path) if db_path else str(DEFAULT_DB_PATH)
     if path != ":memory:":
@@ -47,7 +46,7 @@ def get_connection(db_path: Path | str | None = None) -> sqlite3.Connection:
 
 
 def _applied_version(conn: sqlite3.Connection) -> int:
-    """Return the highest applied migration version (0 if fresh DB)."""
+    """適用済みマイグレーションの最大バージョンを返す（新規 DB は 0）。"""
     row = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'"
     ).fetchone()
@@ -58,7 +57,7 @@ def _applied_version(conn: sqlite3.Connection) -> int:
 
 
 def _migration_files() -> list[tuple[int, Path]]:
-    """Discover migration SQL files sorted by version number."""
+    """バージョン番号順にソートされたマイグレーション SQL ファイルを取得する。"""
     files: list[tuple[int, Path]] = []
     for path in sorted(_MIGRATIONS_DIR.glob("*.sql")):
         match = _MIGRATION_RE.match(path.name)
@@ -68,7 +67,7 @@ def _migration_files() -> list[tuple[int, Path]]:
 
 
 def _split_statements(sql: str) -> list[str]:
-    """Split SQL text into individual statements using sqlite3 parser."""
+    """sqlite3 パーサーを使って SQL テキストを個別の文に分割する。"""
     statements: list[str] = []
     buffer = ""
     for line in sql.splitlines(keepends=True):
@@ -85,7 +84,7 @@ def _split_statements(sql: str) -> list[str]:
 
 
 def _apply_migrations(conn: sqlite3.Connection) -> None:
-    """Apply pending migrations in order.  Idempotent and transactional."""
+    """保留中のマイグレーションを順に適用する。冪等かつトランザクション制御する。"""
     current = _applied_version(conn)
     for version, path in _migration_files():
         if version <= current:

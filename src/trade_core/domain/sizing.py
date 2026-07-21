@@ -1,6 +1,6 @@
-"""BUY sizing — pure function with no I/O.
+"""BUY サイジング — I/O を持たない純粋関数。
 
-Implements the formula from design doc C5.4:
+設計書 C5.4 の式を実装する:
 
     max_loss_cash = portfolio_value * one_trade_cap
     qty_by_risk   = floor(max_loss_cash / (entry_price * hard_dd))
@@ -21,32 +21,32 @@ def max_qty_for_buy(
     hard_dd: float = 0.10,
     capital_share: float = 1.0,
 ) -> int:
-    """Calculate the maximum BUY quantity for a single trade.
+    """1 回の取引で可能な最大 BUY 数量を計算する。
 
-    The result is the lesser of:
-    - **Risk limit**: quantity whose worst-case loss (at -hard_dd) stays
-      within ``one_trade_cap`` of portfolio value.
-    - **Cash limit**: quantity affordable with ``cash * capital_share``.
+    結果は以下の小さい方となる:
+    - **リスク制限**: 最悪ケースの損失（-hard_dd）がポートフォリオ価値の
+      ``one_trade_cap`` を超えない数量。
+    - **現金制限**: ``cash * capital_share`` で購入可能な数量。
 
     Parameters
     ----------
     portfolio_value:
-        Total portfolio value (cash + positions).
+        ポートフォリオ総額（現金 + 建玉）。
     cash:
-        Available cash.
+        利用可能な現金。
     entry_price:
-        Planned entry (limit) price per share.
+        1 株あたりの想定エントリー（指値）価格。
     one_trade_cap:
-        Maximum fraction of portfolio value at risk per trade (default 5%).
+        1 取引あたりのポートフォリオ価値に対する最大リスク比率（デフォルト 5%）。
     hard_dd:
-        Assumed worst-case drawdown fraction used for sizing (default 10%).
+        サイジングに使用する想定最悪ドローダウン比率（デフォルト 10%）。
     capital_share:
-        Fraction of cash allocated to this policy (default 1.0 = all).
+        このポリシーに割り当てられる現金の割合（デフォルト 1.0 = 全額）。
 
     Returns
     -------
     int
-        Maximum whole-share quantity (never negative).
+        最大の整株数量（負にはならない）。
     """
     if entry_price <= 0 or portfolio_value <= 0 or hard_dd <= 0:
         return 0

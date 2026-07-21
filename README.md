@@ -20,6 +20,7 @@ Implementation agents must follow:
 3. Runtime daemon **must not call LLM/Hermes**.
 4. Hermes jobs **must not call OpenD** — write intents/observations via CLI → SQLite only.
 5. Ledger (SQLite) is the **only** integration surface.
+6. コードのコメントと docstring は日本語で記載する（識別子、外部仕様名、コード例は除く）。
 
 ## Layout
 
@@ -48,6 +49,11 @@ trade-core/
 - **Run tests:**
   ```bash
   ~/.hermes/hermes-agent/venv/bin/python -m pytest -q
+  ```
+- **Lint / format:**
+  ```bash
+  ~/.hermes/hermes-agent/venv/bin/python -m ruff check .
+  ~/.hermes/hermes-agent/venv/bin/python -m ruff format --check .
   ```
 - **OpenD scripts:** referenced from legacy path (not copied):
   `~/.hermes/scripts/trading/opend-skills/skills/futuapi/scripts`

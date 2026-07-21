@@ -12,7 +12,9 @@ Record design conflicts discovered during implementation without silently overri
 - リスク: 配線を忘れると「キャップは LLM の自制任せ」となり、旧システムと同型の穴になる。
 - 対応方針（要決定）: WP5 の drain precheck または WP6 の intents write 検証で
   BUY qty を `max_qty_for_buy` により clamp/deny する。実装した WP の DoD に含めること。
-- ステータス: **OPEN**（WP5/WP6 実装時に解決すること）
+- ステータス: **CLOSED**（承認済み計画 WP5/WP6 で解決）
+  BUY 数量は Intent 保存時（WP6 `intents write`）と発注直前（WP5 drain）の
+  両方で `max_qty_for_buy` へクランプする。DATA_CONTRACT の BUY Clamp Contract 参照。
 
 ## OQ-2: ブローカーポジション ⇔ Ledger の初期 reconcile が未解決
 
@@ -25,7 +27,10 @@ Record design conflicts discovered during implementation without silently overri
 - 対応方針（要決定）: WP8 の前提チェックとして
   「起動時 reconcile（ブローカー positions → Ledger 取込 or 差分 anomaly）」と
   旧ポジションの手動クリーン手順を RUNBOOK に定義する。
-- ステータス: **OPEN**（WP8 着手前に解決すること）
+- ステータス: **CLOSED**（承認済み計画 WP5/WP8 で解決）
+  reconcile 差異は記録し、未解決銘柄の新規 BUY を禁止する。
+  差異を推測で自動補完しない。WP8 で Broker/Ledger 差異を review 済み手順で解消する。
+  DATA_CONTRACT の Reconcile Drift Contract 参照。
 
 ## OQ-3: 禁止銘柄の判定元と保守責任
 
@@ -65,7 +70,8 @@ Record design conflicts discovered during implementation without silently overri
   一方、恒久的なREAL既定化は誤発注リスクを高める。
 - 要決定: REAL着手時に、明示的な承認の有効期間、再起動時の扱い、監査記録、
   自動失効条件を含む運用契約を定義する。
-- ステータス: **OPEN**（フェーズ3のREAL設計開始時に決定）
+- ステータス: **OPEN（Phase 3 へ延期）** — 承認済み計画 WP9 で REAL trading lock を
+  維持し、OQ-5 は Phase 3 の REAL 設計開始時に決定する。
 
 ## OQ-6: セッション時刻を設定値にするか
 
@@ -75,7 +81,9 @@ Record design conflicts discovered during implementation without silently overri
   一方、trade_date契約まで任意設定にすると日次データの意味が変わる。
 - 要決定: セッション時刻を運用設定にするか、データ契約として固定し、
   監視スケジュールだけを別設定にするか。
-- ステータス: **OPEN**（Runtimeスケジュール実装前に決定）
+- ステータス: **CLOSED**（承認済み計画 WP8 で解決）
+  セッション時刻（trade_date 契約）はデータ契約として固定し、
+  監視スケジュールだけを cron 設定に分離する。WP8 で cron と config の責務分離を確定する。
 
 ## OQ-7: DB接続と管理操作の責務境界
 
@@ -86,4 +94,7 @@ Record design conflicts discovered during implementation without silently overri
   「Ledger Repositoryが唯一の窓口」という契約が曖昧になる。
 - 要決定: migrationを明示的な管理操作に限定するか、起動時自動適用を維持するか。
   raw connectionを公開APIとして残すか。
-- ステータス: **OPEN**（WP5 Runtime接続の確定前に決定）
+- ステータス: **CLOSED**（承認済み計画 WP5 で解決）
+  cron が Runtime を開始・停止し、Runtime は SIGTERM 受信時に実行中 cycle を終えて
+  終了する。`pause` / `resume` は廃止。Ledger 更新は Repository API のみに限定する。
+  migration は明示的な管理操作とし、Runtime 接続時の自動適用と保守操作の責務を分離する。

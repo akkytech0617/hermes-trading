@@ -1,7 +1,7 @@
-"""Configuration loader.
+"""設定ファイル読み込み。
 
-Reads ``config/default.yaml`` and resolves paths for ledger, OpenD scripts,
-and the Python interpreter used for OpenD subprocess calls.
+``config/default.yaml`` を読み込み、ledger、OpenD スクリプト、
+OpenD サブプロセス呼び出しに使用する Python インタープリターのパスを解決する。
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any
 
 import yaml
 
-# Project root is two levels up from this file (src/trade_core -> src -> root)
+# このファイルから 2 階層上をプロジェクトルートとする（src/trade_core -> src -> root）
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 CONFIG_DIR = PROJECT_ROOT / "config"
 DEFAULT_CONFIG_PATH = CONFIG_DIR / "default.yaml"
@@ -38,31 +38,28 @@ _LEGACY_OPEND_SCRIPTS = str(
 
 
 def load_config(path: Path | str | None = None) -> dict[str, Any]:
-    """Load the YAML configuration and resolve null/relative paths.
+    """YAML 設定を読み込み、null または相対パスを解決する。
 
     Parameters
     ----------
     path:
-        Optional explicit path to a YAML config file.  Defaults to
-        ``config/default.yaml``.
+        明示的な YAML 設定ファイルのパス。省略時は ``config/default.yaml``。
     """
     config_path = Path(path) if path else DEFAULT_CONFIG_PATH
     with open(config_path) as f:
         cfg = yaml.safe_load(f)
 
-    # Resolve ledger db path
+    # ledger の DB パスを解決する
     ledger_cfg = cfg.get("ledger", {})
     if not ledger_cfg.get("db_path"):
         ledger_cfg["db_path"] = str(DEFAULT_DB_PATH)
         cfg["ledger"] = ledger_cfg
 
-    # Resolve Python interpreter for OpenD subprocess calls
+    # OpenD サブプロセス呼び出し用の Python インタープリターを解決する
     if not cfg.get("python_path"):
-        cfg["python_path"] = os.environ.get(
-            "TRADE_CORE_PYTHON", _HERMES_VENV_PYTHON
-        )
+        cfg["python_path"] = os.environ.get("TRADE_CORE_PYTHON", _HERMES_VENV_PYTHON)
 
-    # Resolve OpenD scripts dir
+    # OpenD スクリプトディレクトリを解決する
     broker_cfg = cfg.get("broker", {})
     if not broker_cfg.get("opend_scripts_dir"):
         broker_cfg["opend_scripts_dir"] = os.environ.get(
@@ -74,7 +71,7 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
 
 
 def load_blocklist(path: Path | str | None = None) -> set[str]:
-    """Return the set of all blocked symbols (broad + leverage ETFs)."""
+    """ブロック対象銘柄（broad ETF + レバレッジ ETF）の集合を返す。"""
     return _load_blocklist(Path(path) if path else BLOCKLIST_PATH)
 
 
@@ -89,9 +86,9 @@ def _load_blocklist(bl_path: Path) -> set[str]:
 
 
 def load_holidays(path: Path | str | None = None) -> dict[str, str]:
-    """Load US market holidays from JSON.
+    """JSON から米国市場の休日を読み込む。
 
-    Returns a dict mapping ``"YYYY-MM-DD"`` to holiday name string.
+    ``YYYY-MM-DD`` から休日名文字列への dict を返す。
     """
     return _load_holidays(Path(path) if path else HOLIDAYS_PATH)
 

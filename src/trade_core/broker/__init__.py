@@ -25,6 +25,14 @@ from trade_core.broker.types import (
     Quote,
 )
 
+
+def make_opend_broker(config: dict) -> BrokerPort:
+    """OpenDBroker を生成する factory（上位層は opend を直接 import しない）。"""
+    from trade_core.broker.opend import OpenDBroker
+
+    return OpenDBroker(config)
+
+
 __all__ = [
     "BrokerError",
     "BrokerPort",
@@ -41,4 +49,5 @@ __all__ = [
     "Quote",
     "TransientBrokerError",
     "UnknownSymbolError",
+    "make_opend_broker",
 ]

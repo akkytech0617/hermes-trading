@@ -1,9 +1,9 @@
-"""Logging configuration for trade-core: console + daily-rotating file output.
+"""trade-core のログ設定: コンソール + 日次ローテーションのファイル出力。
 
-Ported from legacy trading/utils/log_config.py (RM-03, COPY_EDIT).
-Changes: LOG_FILE renamed to trade_core.log.
+レガシー trading/utils/log_config.py (RM-03, COPY_EDIT) から移植した。
+変更点: LOG_FILE を trade_core.log に変更。
 
-Usage:
+使用例:
     from trade_core.util.log_config import setup_logging
     setup_logging()
 """
@@ -21,30 +21,30 @@ LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
 def setup_logging(level: int = logging.INFO) -> None:
-    """Configure root logger with console + TimedRotatingFileHandler.
+    """ルートロガーにコンソールと TimedRotatingFileHandler を設定する。
 
-    - Console: stdout
-    - File: ~/.hermes/logs/trade_core.log with daily rotation,
-      keeping up to 14 days of history.
+    - コンソール: stdout
+    - ファイル: ~/.hermes/logs/trade_core.log で日次ローテーション、
+      14 日間の履歴を保持する。
     """
     LOG_DIR.mkdir(parents=True, exist_ok=True)
 
     logger = logging.getLogger()
     logger.setLevel(level)
-    # Prevent duplicate handlers on repeated calls
+    # 繰り返し呼び出されてもハンドラが重複しないようにする
     for h in logger.handlers[:]:
         h.close()
         logger.removeHandler(h)
 
     formatter = logging.Formatter(LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 
-    # Console handler (stdout)
+    # コンソールハンドラ（stdout）
     console = logging.StreamHandler()
     console.setLevel(level)
     console.setFormatter(formatter)
     logger.addHandler(console)
 
-    # Daily-rotating file handler (14 days retention)
+    # 日次ローテーションのファイルハンドラ（14 日間保持）
     file_handler = logging.handlers.TimedRotatingFileHandler(
         filename=str(LOG_FILE),
         when="midnight",

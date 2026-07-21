@@ -1,8 +1,7 @@
-"""Pure domain types for intents, portfolio snapshots, and safety decisions.
+"""インテント、ポートフォリオスナップショット、安全判定のための純粋ドメイン型。
 
-All types here are immutable and have no I/O dependencies.
-They mirror the SQLite ledger schema fields but live in Python for
-pure-function rule evaluation.
+ここにある型はすべて不変で、I/O 依存を持たない。
+SQLite ledger スキーマのフィールドを反映しつつ、純粋関数によるルール評価のために Python 内で保持される。
 """
 
 from __future__ import annotations
@@ -10,8 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+# ── 文字列 Enum（DB 文字列との直接比較用に str をミックスイン） ────────────────
 
-# ── String enums (str-mixin for direct DB string comparison) ────────────────
 
 class Side(str, Enum):
     BUY = "BUY"
@@ -33,50 +32,52 @@ class OrderStyle(str, Enum):
     MARKET = "MARKET"
 
 
-# ── Priority constants (lower = higher urgency) ─────────────────────────────
+# ── 優先度定数（値が小さいほど緊急度が高い） ─────────────────────────────
 
-P0_FORCED_SELL = 0       # -10% drawdown
-P1_MANUAL_CLOSE = 1      # human force-close
-P2_NORMAL_SELL = 2       # regular SELL
-P3_BUY = 3               # regular BUY
+P0_FORCED_SELL = 0  # -10% ドローダウン
+P1_MANUAL_CLOSE = 1  # 人為的強制決済
+P2_NORMAL_SELL = 2  # 通常 SELL
+P3_BUY = 3  # 通常 BUY
 
 
-# ── Immutable dataclasses ───────────────────────────────────────────────────
+# ── 不変 dataclass ───────────────────────────────────────────────────
+
 
 @dataclass(frozen=True)
 class Intent:
-    """Pure domain representation (mirrors intents table key fields)."""
+    """純粋ドメイン表現（intents テーブルの主要フィールドを反映）。"""
 
     intent_id: str
     trade_date: str
     symbol: str
     side: str
-    qty: float
+    qty: int
     priority: int = P3_BUY
     status: str = IntentStatus.PENDING
     order_style: str = OrderStyle.LIMIT
     limit_price: float | None = None
     reason_code: str = ""
     policy_id: str | None = None
+    policy_version: int | None = None
 
 
 @dataclass(frozen=True)
 class PortfolioSnapshot:
-    """Immutable portfolio state for pure-rule evaluation.
+    """純粋ルール評価用の不変ポートフォリオ状態。
 
     Parameters
     ----------
     positions:
-        Mapping of symbol -> open qty (only currently open positions).
+        symbol -> 建玉数量 のマッピング（現在保有中の建玉のみ）。
     cash:
-        Available cash.
+        利用可能な現金。
     portfolio_value:
-        Total portfolio value (cash + positions market value).
+        ポートフォリオ総額（現金 + 建玉の時価）。
     max_positions:
-        Hard limit on concurrent open positions (default 3).
+        同時に建てられる建玉数の上限（デフォルト 3）。
     """
 
-    positions: dict[str, float]
+    positions: dict[str, int]
     cash: float = 0.0
     portfolio_value: float = 0.0
     max_positions: int = 3
@@ -84,12 +85,12 @@ class PortfolioSnapshot:
 
 @dataclass(frozen=True)
 class Allow:
-    """Intent passed all safety checks."""
+    """全ての安全チェックを通過したインテント。"""
 
 
 @dataclass(frozen=True)
 class Deny:
-    """Intent rejected by safety precheck."""
+    """安全プリチェックによって拒否されたインテント。"""
 
     reason: str
 

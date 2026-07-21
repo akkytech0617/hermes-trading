@@ -71,10 +71,27 @@ ss -tlnp | grep 11111
    ```
 
 2. **SIMULATE only** (phase 1). REAL requires double-unlock (config + CLI flag).
+   REAL trading lock is maintained; OQ-5 deferred to Phase 3.
 
-3. **Runtime daemon must not call LLM/Hermes.**
+3. **Runtime daemon must not call LLM/Hermes.** Ledger updates via Repository API only.
 
 4. **Hermes jobs must not call OpenD** - write intents/observations via CLI to SQLite only.
+
+5. **`pause` / `resume` are abolished.** Normal stop = cron stop + graceful SIGTERM.
+   Emergency liquidation = WP9 force-close.
+
+## Runtime Lifecycle
+
+cron が Runtime を開始・停止する。Runtime は SIGTERM 受信時に実行中 cycle を
+終えて終了する（graceful shutdown）。
+
+```bash
+# Start runtime (via cron or manual)
+trade-core runtime run
+
+# Stop runtime (graceful SIGTERM — finishes current cycle)
+kill -TERM <runtime_pid>
+```
 
 ## CLI Commands (current: WP0 stubs)
 
@@ -83,5 +100,6 @@ trade-core --version       # Print version
 trade-core status          # System status (stub, wired in WP5/WP7)
 ```
 
-Full CLI (intent add, runtime once/run, pause/resume, force-close, etc.)
-will be added in WP5 and WP7.
+Full CLI (runtime run, force-close, stop, approve, rollback,
+backup/restore, diagnostics) will be added in WP5, WP7, and WP9.
+`pause` / `resume` / `runtime once` / `intent add` commands are not provided.

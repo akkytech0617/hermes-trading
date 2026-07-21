@@ -73,7 +73,7 @@ OpenD scripts は既定で LEGACY を path 参照（コピーしない）。詳�
 
 ### 0.6 完了のグローバル定義（プロジェクト）
 
-全 WP0–7 完了 かつ:
+全 WP0–9 完了 かつ:
 
 ```text
 cd ~/.hermes/scripts/trade-core
@@ -81,6 +81,8 @@ pytest -q                 # すべて green
 trade-core status         # クラッシュせず loops/positions/pending 表示
 # 手動で intent → filled が SQLite で追跡可能（Fake broker で可）
 # forced_drawdown が LLM なしで SELL intent を生成するテスト green
+# OpenD SIM で 3 loop が完了し監査可能（WP8）
+# Hermes が診断・強制決済・承認・復旧を実行できる（WP9）
 ```
 
 ---
@@ -398,93 +400,126 @@ class BrokerPort(Protocol):
 - [ ] OpenD 実装が Port を満たす（メソッド存在）
 - [ ] live テストは `@pytest.mark.live` で default 収集から外す
 
+### WP3レビューからの申し送り（設計確定済み・WP3.5で実装完了）
+
+- 部分約定は `partial` status を作らず、`submitted` のまま累積 fill 数量で
+  進捗を導出する。`record_fill()` が完全約定を自動判定して `filled` に遷移する。
+- `update_order_status(order_id, new_status, broker_order_id)` で Order status を
+  更新する。Order は監査情報として扱い、独立した状態機械は設けない。
+- 約定数量は整数株のみ。`_validate_qty()` が Python 境界で bool/float/0以下を拒否し、
+  DB CHECK 制約が `typeof(qty)='integer' AND qty > 0` で担保する。
+- `record_fill(order_id, fill_qty, fill_px)` が約定反映の標準 API。
+  単一トランザクションで fill/position/order/intent を原子的に更新する。
+- `insert_intent()` から status 引数を削除し、常に `pending` で作成する。
+- `normalize_symbol()` が全入力境界で `US.<TICKER>` へ正規化する。
+- `idx_intents_dedup_active` が active intent の重複を DB 制約で保証する。
+
 ---
 
-## WP5 — Runtime: Safety + Drain + Loop（AIなし垂直スライス）
+## WP5 — Runtime 実行基盤（AIなし常駐）
 
 ### 目的
 
-手動 Intent → 約定まで、および -10% 強制を常駐だけで実現する。
+Fake 上で Intent から約定・Position 更新まで常駐 Runtime が完走する。
 
 ### 作業内容
 
-1. `runtime/safety.py` — positions+quotes → forced SELL intents enqueue
-2. `runtime/queue_drain.py` — pending を priority 消化、precheck、place、status 更新
-3. `runtime/loop.py` — 段階ループ（詳細設計 A2）
-4. `runtime/heartbeat.py` — ファイルまたは runtime_state に timestamp/cycle
-5. pause 時: BUY pending は cancel 可、P0/P1 SELL のみ実行
+1. Runtime cycle、常駐 loop、graceful SIGTERM を実装する。cron が Runtime を
+   開始・停止し、Runtime は SIGTERM 受信時に実行中 cycle を終えて終了する。
+2. `market_snapshots` を追加し、quote と Research data を分離する。
+3. reconcile 検出、Safety scan、priority drain、submitted order の継続 poll、
+   heartbeat を実装する。cycle 順序は
+   `quote → reconcile → Safety → intent drain → order poll → heartbeat`。
+4. 最大 3 Position、no short、no leverage、SIM only、stale、dedup、Policy 帰属、
+   BUY clamp を発注直前に再検証する。
+5. Safety が作る強制 SELL Intent を処理する。人間向け force-close CLI は追加しない
+   （WP9 で提供）。
 
 ### 重要仕様（固定）
 
+- Runtime は LLM を呼ばず、Ledger 更新は Repository API のみに限定する。
+- `pause` / `resume` は廃止。通常停止は cron 停止と graceful SIGTERM。
 - invalid quote (last<=0): force 判定 skip + market_flag。**crash しない**
 - forced intent: `reason_code="forced_drawdown"`, priority=0, order_style=MARKETISH
 - 同一 symbol の open forced が既に pending/submitted なら重複抑制（ただし rejected 後は再投入）
+  → `idx_intents_dedup_active` がDB制約で保証。`IntegrityError` を catch して skip する。
+- 新規 Intent は必ず `pending` から開始 → `insert_intent()` で status 引数削除済み（WP3.5）
+- fill記録・position反映・order/intent状態更新は同一トランザクション → `record_fill()` で実装済み（WP3.5）
+- symbol は入力境界で正規化 → `normalize_symbol()` で実装済み（WP3.5）
+- 約定反映は `record_fill(order_id, fill_qty, fill_px)` を標準APIとして使用する
+- BUY 数量は Intent 保存時と発注直前の両方で `max_qty_for_buy` へクランプする。
+- Runtime の価格記録は専用 `market_snapshots` に保存し、Research observation と分離する。
+- reconcile 差異は記録し、未解決銘柄の新規 BUY を禁止する。差異を推測で自動補完しない。
+- Position は建玉を作った Policy/version に帰属させ、別 Policy による同一銘柄への
+  買い増しを禁止する。
 - drain は **LLM を import しない**（tests で禁止リスト）
 
-### CLI（Human 最小）
+### CLI（最小・実証用）
 
 ```bash
-trade-core intent add --symbol US.AAA --side BUY --qty 1 --limit 100 --reason manual_test
-trade-core intent add --symbol US.AAA --side SELL --qty 1 --style MARKETISH --reason manual_test
-trade-core runtime once          # 1 cycle
-trade-core runtime run --cycles N
+trade-core runtime run           # 常駐 loop（cron が開始・停止）
 trade-core status
-trade-core pause / resume
 ```
 
-実装は `python -m trade_core.human.cli` でも可。README にエントリ統一。
+`runtime once`、`pause`、`resume`、`intent add` は製品 CLI として提供しない。
+テストは `TradingRuntime.run_cycle()` API を直接呼び、Intent は
+`LedgerRepository.insert_intent()` で投入する。
 
 ### テスト（必須・FakeBroker）
 
 | ID | 手順/期待 |
 |----|-----------|
-| R1 | pending BUY → once → filled + position |
-| R2 | position あり pending SELL → flat |
-| R3 | avg_cost=100, quote=90 → once → forced SELL intent → filled |
-| R4 | priority: forced が先に処理される |
-| R5 | max positions 中の BUY は rejected |
-| R6 | pause 中 BUY は実行されない / forced は実行される |
-| R7 | last=0 で force せず flag |
-| R8 | stale pending 検知（clock freezegun 可） |
-| R9 | loop が LLM モジュールを import しない |
+| R1 | BUY/SELL Intent が Order、Fill、Position へ正しく反映される |
+| R2 | drawdown 超過時に強制 SELL が最優先で実行される |
+| R3 | 最大 Position 数、short、leverage、SIM only、stale、重複、Policy 帰属違反を拒否する |
+| R4 | 過大 BUY を発注直前にクランプする |
+| R5 | cycle をまたいだ submitted → filled を処理する |
+| R6 | Fill 保存失敗時に関連更新を全 rollback する |
+| R7 | reconcile 差異を記録し、該当銘柄の BUY を止める |
+| R8 | heartbeat と graceful SIGTERM が正しく動く |
+| R9 | Runtime に LLM、pause、resume の依存がない |
+| R10 | execution snapshot だけでは `research_ok` にならない |
 
 ### DoD
 
-- [ ] R1–R9 green
+- [ ] R1〜R10 が FakeBroker で成功する
+- [ ] synthetic Intent が `Intent → Order → Fill → Position` を完走する
+- [ ] 強制 SELL、reconcile gate、複数 cycle poll、graceful shutdown を再現できる
 - [ ] README に「垂直スライス実証コマンド」をコピペ可能で記載
 - [ ] 実行ログ or sqlite ダンプ例を `docs/RUNBOOK.md` に記載（実コマンド結果）
 
-### 手動デモ手順（担当AIが実行しログを残す）
+### 完了後の状態
+
+AI を使わない常駐 Runtime が安全に注文を実行できる。Research/Policy と Feedback loop
+はまだ接続されていない。
+
+### 検証手順（担当AIが実行しログを残す）
 
 ```bash
-# 新DBで
-trade-core ledger init
-trade-core intent add --symbol US.TEST --side BUY --qty 2 --limit 50 --reason demo
-trade-core runtime once --broker fake --fake-last US.TEST=50
-trade-core status
-# positions に US.TEST があること
-# 価格を落として force
-trade-core runtime once --broker fake --fake-last US.TEST=45
-# intents/orders に forced SELL の痕跡
+# テストで検証（tests/test_runtime.py）
+pytest -q tests/test_runtime.py
+# 全 R1〜R10 が FakeBroker で成功すること
+# RUNBOOK に sqlite ダンプ例を記載する
 ```
 
-**完了条件:** 上を無断変更なしで再現でき、status/DB が期待どおり。
+**完了条件:** R1〜R10 が全て成功し、RUNBOOK に実行結果例が記載されている。
 
 ---
 
-## WP6 — Context Export + Observation/Intents Write 契約（Hermes接続面）
+## WP6 — Hermes Research/Policy 契約
 
 ### 目的
 
-AI が DB とだけ会話する CLI 契約を固定する。
+Research/Policy の成果物を検証・監査して Ledger へ渡せる。
 
 ### 作業内容
 
-1. `trade-core context research` → JSON stdout（market flags + universe + positions + last obs summary）
-2. `trade-core context policy` → active policies + positions + room(slots) + recent obs + flags
-3. `trade-core observation write --file` — schema validation 後 INSERT
-4. `trade-core intents write --file` — validation + global max3 re-filter + INSERT intents/holds
-5. JSON Schema を `docs/` または `src/trade_core/contracts/` に置く
+1. Research/Policy の versioned JSON schema と context/write CLI を追加する。
+2. Policy context に cash、portfolio value、capital share、Position、market state を含める。
+3. Policy output を検証し、最大 Position 数、Policy 帰属、dedup、BUY clamp を適用して
+   Intent を保存する。BUY clamp は保存時に `max_qty_for_buy` で強制する。
+4. `job_runs` を追加し、Hermes job の開始、成功、失敗、構造化エラーを記録する。
+5. Broker を直接呼ばない Research/Policy job script を追加する。
 
 ### observation.schema.json（必須キー）
 
@@ -521,22 +556,30 @@ AI が DB とだけ会話する CLI 契約を固定する。
 ```
 
 サーバ側で trade_date / priority / intent_id を補完してよい。
+`intents write` は validation + global max3 re-filter + dedup +
+symbol正規化 + BUY clamp + INSERT intents/holds を行う。
 
 ### テスト
 
 | ID | 内容 |
 |----|------|
-| C1 | valid observation write → row exists |
-| C2 | invalid schema → exit !=0, no row |
-| C3 | intents write BUY over max positions → rejected or filtered with note |
-| C4 | context policy が JSON としてパース可能 |
-| C5 | hold only でも decide_ok に使える行が残る |
+| C1 | valid な Research/Policy output を保存できる |
+| C2 | invalid schema は nonzero exit となり、部分保存しない |
+| C3 | HOLD は Order を作らず `decide_ok` を満たす |
+| C4 | 過大 BUY、最大 Position 数、Policy 帰属違反を保存前に補正または拒否する |
+| C5 | job 成功・失敗を `job_runs` と JSON error から追跡できる |
+| C6 | execution snapshot は Research freshness に影響しない |
 
 ### DoD
 
-- [ ] スキーマファイル + テスト green
+- [ ] C1〜C6 が成功する
+- [ ] synthetic Research/Policy payload が契約経由で Ledger へ到達する
+- [ ] OQ-1 の BUY 上限が保存時と実行時の両方で強制される
 - [ ] DATA_CONTRACT に例 JSON が載っている
-- [ ] Hermes が OpenD を呼ばなくても Policy 成果を DB に残せる
+
+### 完了後の状態
+
+Hermes が監査可能な Research/Policy artifact を供給し、Runtime がその Intent を実行できる。
 
 ### ジョブ用プロンプト雛形（実装）
 
@@ -552,17 +595,18 @@ AI が DB とだけ会話する CLI 契約を固定する。
 
 ---
 
-## WP7 — Improve / ループ計測 / 通知最小 / Human 完成
+## WP7 — Measure、Improve、戦略更新
 
 ### 目的
 
-フェーズ1合格（ループ3回）を **機械的に数えられる**ようにする。
+Fake 上で成績集計と安全な戦略更新を含む 1 loop が完了する。
 
 ### 作業内容
 
-1. `daily_measure.py`（または `trade-core measure daily`）
-
-ループ1回の判定（要件どおり）:
+1. `trades` を追加し、SELL ごとの実現損益、保有時間、exit reason、Policy/version を保存する。
+2. `performance_snapshots` を追加し、Policy/version ごとの日次成績を集計する。
+3. Research、Decide、Act、Measure、Improve が揃った場合だけ
+   `loop_runs.completed` を更新する。
 
 ```text
 research_ok: observations for trade_date >=1
@@ -573,71 +617,129 @@ improve_ok: improvements row for that date (including no_change=1)
 completed = all five true
 ```
 
-2. improve propose/apply/rollback  
-   - safe: params 微調整・universe 数件・prompt パス（パスがなければ stub）  
-   - dangerous: risk緩和 / short / lev / REAL / 資金拡大 → `awaiting_human` only
+`completed` は5項目の更新後に自動再計算し、呼び出し側の任意操作にしない。
 
-3. consecutive_no_change を runtime_state で管理。**5で anomaly flag + notify**
-
-4. notify: Slack は既存移植でよいが、**default は dry-run/log**。認証ない環境でテストが落ちないこと
-
-5. `trade-core force-close --all` → 全 open に P1 SELL MARKETISH
-
-6. `trade-core status` 表示:
-
-```text
-loops_completed: x
-last_trade_date: ...
-pending_intents: n
-open_positions: ...
-paused: bool
-consecutive_no_change: n
-```
+4. safe improvement を新しい Policy version として原子的に適用し、旧 version を
+   `superseded` にする。
+5. rollback 用の before/after data を保存する。dangerous improvement は
+   `awaiting_human` に留める。
+6. `no_change` 5 回連続、broker/reconcile 異常、stale Intent などを通知する。
+7. Fake 上の end-to-end feedback loop を追加する。
 
 ### テスト
 
 | ID | 内容 |
 |----|------|
-| M1 | 5ステップ全部揃うと loop completed +1 |
-| M2 | research 欠落なら completed にならない |
-| M3 | no_change 5回で flag |
-| M4 | dangerous apply は自動で applied にならない |
-| M5 | force-close-all が intents を積む |
-| M6 | status JSON/text がパース可能なキーを含む |
+| M1 | SELL から正しい Policy 帰属と実現損益の Trade が作られる |
+| M2 | Policy/version ごとの日次成績が正しく集計される |
+| M3 | 5 step が揃った場合だけ completed loop が増える |
+| M4 | safe change が新 version を作り、失敗時は全変更を rollback する |
+| M5 | dangerous change は自動適用されない |
+| M6 | `no_change` 5 回で anomaly と通知が発生する |
+| M7 | 通知障害が routine を止めない |
+| M8 | Fake 上で 1 feedback loop が完了する |
 
 ### DoD
 
-- [ ] M1–M6 green
-- [ ] RUNBOOK にフェーズ1判定手順
-- [ ] 通知欠損でもコアが動く
+- [ ] M1〜M8 が成功する
+- [ ] Policy 別成績を照会できる
+- [ ] safe strategy update が version 管理され、原子的かつ rollback 可能である
+- [ ] Fake 上で 1 loop 以上が完了する
+
+### 完了後の状態
+
+成績集計と安全な戦略更新を含む通常ルーチン全体が Fake 上で動作する。
 
 ---
 
-## WP8（任意だが推奨）— OpenD 実接続スモーク + ジョブ配線
+## WP8 — OpenD SIM 統合と合格判定
 
 ### 目的
 
-SIMULATE 実口座で垂直スライスを証明する。**旧 TM を stop してから**。
+実スケジュールで 3 loop を完了し、通常運用が成立する。**旧 TM を stop してから**。
 
 ### 前提チェック（手順に含める）
 
 ```bash
 # 旧TMが動いていないこと
 pgrep -af trading_manager || true
-# 必要なら旧ジョブ pause（現行手順に従う、推測でREALを触らない）
+# 必要なら旧ジョブ停止（現行手順に従う、推測でREALを触らない）
 ```
+
+### WP3レビューからの申し送り
+
+- Runtime接続時のmigration自動適用と、初期化・保守操作の責務を分離するかを
+  `OPEN_QUESTIONS.md` の決定後に反映する（OQ-7 で解決済み）。
+- REAL運用は本WPの対象外。将来着手時は安全な明示アンロックを維持しつつ、
+  常駐運用で毎回手作業を要求しない運用契約を先に決定する（OQ-5 参照、Phase 3 へ延期）。
 
 ### 作業内容
 
-1. opend-start、port listen 確認（curl ではなく listen）  
-2. Fake ではなく OpenD broker で最小 BUY/SELL（**極小 qty**）  
-3. Hermes cron へ research/policy を **登録する場合**は deliver 先とスケジュールを RUNBOOK に記録  
-4. 失敗したら ISSUE に残し、WP5 Fake の DoD を回帰
+1. OpenD SIM の quote、order、fill、reconcile mapping を検証・補強する。
+2. 既存の Broker/Ledger 差異を review 済み手順で解消する。
+3. Runtime と Hermes 各 job を cron schedule へ接続する。
+4. 旧 Trade Manager が停止済みであることを確認する。
+5. 実通知先を接続し、OpenD SIM で 3 loop を実行する。
+
+### テスト・合格条件
+
+| ID | 内容 |
+|----|------|
+| A1 | Runtime が schedule どおり開始・終了する |
+| A2 | Broker/Ledger が reconcile 後に一致する |
+| A3 | SIM Intent が Broker の terminal state と Ledger に到達する |
+| A4 | `loop_runs.completed >= 3` となり、全 step を監査できる |
+| A5 | fatal anomaly、二重実行、short、leverage、REAL order がない |
+| A6 | Policy 別成績と strategy update 履歴を確認できる |
 
 ### DoD
 
-- [ ] 実SIMで intent→fill が1件以上 Ledger にある **または** ブロッカーが再現手順付きで文書化
-- [ ] 旧TMとの二重稼働がない
+- [ ] A1〜A6 を満たす
+- [ ] OQ-2 を reconcile 手順、OQ-6 を cron と config の責務分離で解決する
+
+### 完了後の状態
+
+通常ルーチンが OpenD SIM 上で無人運転し、監査可能な 3 loop を完了している。
+
+---
+
+## WP9 — 運用・保守 API
+
+### 目的
+
+Hermes が診断、停止、強制決済、承認、復旧を実行できる。
+
+### 作業内容
+
+1. service/schedule の状態確認、graceful start/stop、dead heartbeat recovery を追加する。
+2. `force-close --all|--symbol` を追加し、P1 SELL Intent を enqueue する。
+3. parameter、Policy status、dangerous improvement の監査付き変更・承認を追加する。
+4. strategy rollback、backup、integrity check、guard 付き restore を追加する。
+5. job failure、Runtime anomaly、loop、Intent、Order、Position、performance の
+   diagnostics を追加する。
+6. 全更新操作に idempotency key、JSON output、exit code、audit row を定義する。
+
+### テスト
+
+| ID | 内容 |
+|----|------|
+| O1 | force-close と更新操作を再実行しても重複しない |
+| O2 | service stop が実行中 cycle を中断しない |
+| O3 | override、approval、rollback、restore が原子的かつ監査可能である |
+| O4 | operations command が Safety と Runtime を迂回できない |
+| O5 | corrupt/incompatible backup の restore を拒否する |
+| O6 | diagnostics が正常時・異常時とも安定した JSON を返す |
+
+### DoD
+
+- [ ] O1〜O6 が成功する
+- [ ] ユーザーが SSH を直接操作せず、Hermes が診断と承認済み操作を実行できる
+- [ ] REAL trading lock は維持し、OQ-5 は Phase 3 へ延期する
+
+### 完了後の状態
+
+通常ルーチンを変更せず、Hermes が診断、停止、強制決済、変更承認、rollback、
+backup/restore を実行できる。
 
 ---
 
@@ -691,15 +793,16 @@ WP0
      └─ WP2 ledger
          └─ WP3 domain rules
              └─ WP4 broker port + fake
-                 └─ WP5 runtime vertical slice   ←──── 最重要マイルストーン
-                     └─ WP6 AI contracts
-                         └─ WP7 measure/improve/human
-                             └─ WP8 live optional
+                 └─ WP5 runtime 実行基盤         ←──── 最重要マイルストーン
+                     └─ WP6 Hermes Research/Policy 契約
+                         └─ WP7 Measure/Improve/戦略更新
+                             └─ WP8 OpenD SIM 3-loop 実証
+                                 └─ WP9 運用・保守 API
 ```
 
-**外に出してよい最初のデモ:** WP5 DoD  
-**フェーズ1要件に直結する完了:** WP7 DoD  
-**実運用候補:** WP8
+**外に出してよい最初のデモ:** WP5 DoD
+**フェーズ1要件に直結する完了:** WP8 DoD（3 loop 完了）
+**運用保守完了:** WP9 DoD
 
 ---
 
@@ -712,9 +815,11 @@ WP0
 | 2 | `ledger/db.py`, `migrations/001_*.sql`, `repository.py` |
 | 3 | `domain/*.py`, blocklist yaml |
 | 4 | `broker/port.py`, `fake.py`, `opend.py` |
-| 5 | `runtime/*.py`, human CLI intents/runtime |
-| 6 | context + write CLIs, schemas, job prompt md |
-| 7 | measure, improve, notify, status, force-close |
+| 5 | `runtime/*.py` (loop, safety, queue_drain, heartbeat), market_snapshots, human CLI intents/runtime |
+| 6 | context + write CLIs, schemas, `job_runs`, job prompt md |
+| 7 | `trades`, `performance_snapshots`, measure, improve, notify, status |
+| 8 | OpenD SIM mapping, cron schedule wiring, 3-loop acceptance |
+| 9 | ops CLI (force-close, approve, rollback, backup/restore, diagnostics) |
 
 ---
 
@@ -729,7 +834,7 @@ And policy writes BUY intent for US.AAA
 And runtime runs until intent terminal
 Then position US.AAA open
 When last price drops -10% from avg_cost
-And runtime once
+And runtime run_cycle executes
 Then forced SELL filled and position flat
 When measure+improve no_change runs
 Then loop_runs row has completed flags consistent
@@ -744,10 +849,11 @@ Then loop_runs row has completed flags consistent
 3. DB  
 4. ルール  
 5. Fake執行  
-6. **Runtimeが脳なしで約定**  
-7. AIはJSONをDBへ  
-8. ループ計測  
-9. （任意）実SIM  
+6. **Runtimeが脳なしで約定**
+7. AIはJSONをDBへ
+8. ループ計測・戦略更新
+9. OpenD SIM 3-loop 実証
+10. 運用・保守 API
 
 ---
 
@@ -783,3 +889,4 @@ git init
 | ver | date | note |
 |-----|------|------|
 | 0.1 | 2026-07-09 | 初版。方式決定ドキュメントに基づく実装分解 |
+| 0.2 | 2026-07-21 | 承認済み計画へ同期。WP5-WP8 再定義、WP9 追加。pause/resume 廃止、常駐 Runtime lifecycle、market_snapshots、reconcile BUY gate、BUY clamp 二段階、Position 帰属、safe/dangerous improvement、WP8 3-loop SIM、WP9 保守 API |

@@ -1,23 +1,23 @@
-# Symbols excluded from trading (phase 1).
-# Broad-market beta ETFs are not tradeable but may be referenced as benchmarks.
-# Leverage ETFs are prohibited (risk rule: allow_leverage=false).
+# フェーズ1で売買対象から除外する銘柄。
+# 広域市場ETFは売買しないが、ベンチマークとして参照できる。
+# レバレッジETFはリスクルール（allow_leverage=false）により禁止する。
 
 broad_etfs:
   - VTI    # Vanguard Total Stock Market
   - VT     # Vanguard Total World
-  - SPY    # S&P 500 (benchmark reference only)
-  - QQQ    # Nasdaq 100 (benchmark reference only)
+  - SPY    # S&P 500（ベンチマーク参照専用）
+  - QQQ    # Nasdaq 100（ベンチマーク参照専用）
   - IWB    # iShares Russell 1000
   - ITOT   # iShares Core S&P Total Market
   - VOO    # Vanguard S&P 500
   - IVV    # iShares Core S&P 500
 
 leverage_etfs:
-  - TQQQ   # 3x Nasdaq Long
-  - SQQQ   # 3x Nasdaq Short
-  - SOXL   # 3x Semiconductor Long
-  - SOXS   # 3x Semiconductor Short
-  - UPRO   # 3x S&P 500 Long
-  - SPXU   # 3x S&P 500 Short
-  - TNA    # 3x Russell 2000 Long
-  - TZA    # 3x Russell 2000 Short
+  - TQQQ   # Nasdaq 100 ブル3倍
+  - SQQQ   # Nasdaq 100 ベア3倍
+  - SOXL   # 半導体株 ブル3倍
+  - SOXS   # 半導体株 ベア3倍
+  - UPRO   # S&P 500 ブル3倍
+  - SPXU   # S&P 500 ベア3倍
+  - TNA    # Russell 2000 ブル3倍
+  - TZA    # Russell 2000 ベア3倍

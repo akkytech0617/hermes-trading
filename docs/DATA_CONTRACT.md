@@ -71,10 +71,14 @@ Dedup suppression key: `(symbol, side, reason_code, policy_id, trade_date)`
 | hold_decisions | id (auto) | ts, trade_date, policy_id, reason_code, context_json | Explicit HOLD/Skip records |
 | orders | id (auto) | intent_id, broker_order_id, symbol, side, qty, px, status | Broker order tracking |
 | fills | id (auto) | order_id, qty, px, ts | Fill events linked to orders |
-| positions | symbol | qty, avg_cost, opened_at, policy_id, status | Open positions with avg_cost |
+| positions | symbol | qty, avg_cost, opened_at, policy_id, policy_version, status | Open positions with avg_cost, attributed to creating Policy/version |
 | improvements | id (auto) | analysis, changes_json, change_class, apply_status, no_change | Versioned policy/universe/param changes |
 | loop_runs | id (auto) | trade_date, research_ok, decide_ok, act_ok, measure_ok, improve_ok, completed | Phase-1 loop completion tracking |
-| runtime_state | key | value_json | paused, consecutive_no_change, last_heartbeat |
+| runtime_state | key | value_json | consecutive_no_change, last_heartbeat, reconcile_drift_symbols |
+| market_snapshots (WP5) | id (auto) | ts, trade_date, symbol, last, payload_json | Runtime price snapshots, separate from Research observations |
+| trades (WP7) | id (auto) | intent_id_open, intent_id_close, symbol, qty, entry_px, exit_px, pnl_abs, pnl_pct, holding_seconds, exit_reason, policy_id, policy_version | Realized P&L per SELL with Policy attribution |
+| job_runs (WP6) | id (auto) | job_name, run_id, started_at, finished_at, status, error_json | Hermes job start/success/fail/structured error tracking |
+| performance_snapshots (WP7) | id (auto) | trade_date, policy_id, policy_version, realized_pnl, trade_count, win_rate | Daily performance aggregation per Policy/version |
 
 ### Intent Status Transitions (server-side enforced)
 
@@ -168,6 +172,61 @@ Per-policy risk adjustment is done by lowering `one_trade_cap` at the call site.
 6. All passed -> Allow
 
 SELL intents are never size-limited by the precheck (notional size does not affect safety).
+
+## Runtime Lifecycle Contract (WP5)
+
+cron が Runtime を開始・停止し、Runtime は SIGTERM 受信時に実行中 cycle を
+終えて終了する（graceful shutdown）。`pause` / `resume` は廃止。
+
+Runtime cycle 順序: `quote → reconcile → Safety → intent drain → order poll → heartbeat`
+
+Runtime は LLM を呼ばず、Ledger 更新は Repository API のみに限定する。
+
+## market_snapshots Contract (WP5)
+
+Runtime が記録する価格スナップショットは専用 `market_snapshots` テーブルに保存し、
+Research `observations` と分離する。execution snapshot だけでは `research_ok` に
+ならない（R10）。
+
+## BUY Clamp Contract (WP5/WP6)
+
+BUY 数量は2段階で `max_qty_for_buy` へクランプする:
+
+1. **Intent 保存時（WP6）**: `intents write` 検証で BUY qty を
+   `max_qty_for_buy(portfolio_value, cash, entry_price, ...)` へクランプまたは拒否。
+2. **発注直前（WP5）**: Runtime drain が BUY Intent の qty を発注前に再クランプ。
+   クランプ後 qty <= 0 の場合は `rejected`。
+
+OQ-1 の BUY 上限は保存時と実行時の両方で強制される。
+
+## Reconcile Drift Contract (WP5)
+
+reconcile 差異は記録し、未解決銘柄の新規 BUY を禁止する。
+差異を推測で自動補完しない。`runtime_state` の `reconcile_drift_symbols` に
+未解決銘柄を記録し、drain が該当銘柄の BUY Intent を `rejected` に遷移させる。
+
+## Position Ownership Contract (WP5)
+
+Position は建玉を作った Policy/version に帰属させる。
+`positions.policy_id` と `positions.policy_version` が帰属を示す。
+別 Policy による同一銘柄への買い増しを禁止する（Safety precheck で拒否）。
+
+## loop_runs.completed Contract (WP7)
+
+`loop_runs.completed` は Research、Decide、Act、Measure、Improve の 5 step が
+揃った場合だけ更新される。5項目の更新後に自動再計算し、呼び出し側の任意操作にしない。
+
+## Safe/Dangerous Improvement Contract (WP7)
+
+- safe improvement は新しい Policy version として原子的に適用し、旧 version を
+  `superseded` にする。rollback 用の before/after data を保存する。
+- dangerous improvement は `awaiting_human` に留め、自動適用しない。
+  承認は WP9 の operations CLI 経由。
+
+## job_runs Contract (WP6)
+
+Hermes job の開始・成功・失敗・構造化エラーを `job_runs` に記録する。
+job 成功・失敗を `job_runs` と JSON error から追跡できる。
 
 ## Broker Port Data Contract (WP4 implemented)
 

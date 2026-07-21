@@ -77,6 +77,7 @@ class FakeBroker:
         self._slip = float(slip)
 
         self._orders: dict[str, OrderStatus] = {}
+        self._order_requests: dict[str, PlaceOrderRequest] = {}
         self._fills: list[tuple[str, int, float]] = []  # (oid, qty, px)
 
     # ── 状態検査 ──────────────────────────────────────────────────────────
@@ -90,6 +91,12 @@ class FakeBroker:
     def fills(self) -> list[tuple[str, int, float]]:
         """テスト用の約定履歴ビュー。"""
         return list(self._fills)
+
+    def set_last_price(self, symbol: str, last: float) -> None:
+        """テスト中に相場を進め、submitted Order を後続 poll で約定可能にする。"""
+        from trade_core.domain.symbols import normalize_symbol
+
+        self._last_prices[normalize_symbol(symbol)] = float(last)
 
     # ── Quotes ──────────────────────────────────────────────────────────
 
@@ -141,6 +148,7 @@ class FakeBroker:
         fills_now = self._fills_immediately(req, last, price)
 
         broker_order_id = self._new_order_id()
+        self._order_requests[broker_order_id] = req
 
         if fills_now:
             # 即時 fill: 1 回で全数量
@@ -190,6 +198,32 @@ class FakeBroker:
     def poll_order(self, broker_order_id: str) -> OrderStatus:
         if broker_order_id not in self._orders:
             raise ValueError(f"Order not found: {broker_order_id}")
+        current = self._orders[broker_order_id]
+        if current.status == "submitted":
+            req = self._order_requests[broker_order_id]
+            last = self._last_prices.get(req.symbol, 0.0)
+            if last > 0:
+                assert req.limit_price is not None
+                if self._fills_immediately(req, last, req.limit_price):
+                    self._record_fill(
+                        broker_order_id,
+                        req.qty,
+                        req.limit_price,
+                    )
+                    if req.side == Side.BUY:
+                        self._apply_internal_buy(
+                            req.symbol,
+                            req.qty,
+                            req.limit_price,
+                        )
+                    else:
+                        self._apply_internal_sell(req.symbol, req.qty)
+                    self._orders[broker_order_id] = OrderStatus(
+                        broker_order_id=broker_order_id,
+                        status="filled",
+                        filled_qty=req.qty,
+                        avg_px=req.limit_price,
+                    )
         return self._orders[broker_order_id]
 
     # ── Positions / Cash ────────────────────────────────────────────────
