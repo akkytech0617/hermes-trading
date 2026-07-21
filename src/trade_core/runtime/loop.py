@@ -117,6 +117,29 @@ class TradingRuntime:
                         ),
                     )
 
+            cash = self._broker.cash()
+            market_value = 0.0
+            for row in self._repo.get_open_positions():
+                quote = quotes.get(str(row["symbol"]))
+                mark = (
+                    quote.last
+                    if quote is not None and not quote.invalid and quote.last > 0
+                    else float(row["avg_cost"])
+                )
+                market_value += int(row["qty"]) * mark
+            self._repo.set_runtime_state(
+                "account_snapshot",
+                json.dumps(
+                    {
+                        "cash": cash,
+                        "portfolio_value": cash + market_value,
+                        "ts": now.isoformat(),
+                        "cycle_id": cycle_id,
+                    },
+                    sort_keys=True,
+                ),
+            )
+
             drift_symbols = reconcile_positions(
                 self._repo,
                 broker_positions,

@@ -2,7 +2,8 @@
 
 Autonomous SIMULATE trading core for Hermes Agent.
 
-**Status:** WP0 complete (repo skeleton + environment). Implementation WP1+ pending.
+**Status:** WP6 complete (Hermes Research/Policy contract + context/write CLI).
+348 tests green, 5 live-marker deselected.
 
 ## Design docs (start here)
 
@@ -59,7 +60,54 @@ trade-core/
   `~/.hermes/scripts/trading/opend-skills/skills/futuapi/scripts`
   Override via `OPEND_SCRIPTS_DIR` env var.
 
+### Environment variables
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `TRADE_CORE_DB_PATH` | Override the Ledger SQLite path (config `ledger.db_path`) | `.state/ledger.sqlite3` |
+| `OPEND_SCRIPTS_DIR` | Path to legacy OpenD CLI scripts | `~/.hermes/scripts/trading/opend-skills/...` |
+| `TRADE_CORE_PYTHON` | Python interpreter for OpenD subprocess calls | hermes venv python |
+
+### Dependencies
+
+- `PyYAML` (config load)
+- `jsonschema>=4,<5` (WP6: JSON Schema validation for observation / intents payloads)
+- stdlib `sqlite3` (Ledger, no external DB driver)
+
 See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for full setup and operational details.
+
+## CLI Commands
+
+### Runtime (WP5)
+
+```bash
+trade-core runtime run       # 常駐 loop（cron が開始・停止）
+trade-core status            # System status
+trade-core --version         # Print version
+```
+
+### Hermes job contract CLI (WP6)
+
+Hermes Research/Policy jobs use these commands. They read/write Ledger only
+(no OpenD, no Broker).
+
+```bash
+# Read context for a job prompt (Ledger only)
+trade-core context research --trade-date AUTO   # universe, observations, market_flags
+trade-core context policy   --trade-date AUTO   # policies, positions, risk, account_snapshot
+
+# Write Research observation (JSON file validated against observation.v1.json)
+trade-core observation write --file observation.json --trade-date AUTO
+
+# Write Policy intents/holds (JSON file validated against intents.v1.json)
+trade-core intents write --file intents.json --trade-date AUTO
+```
+
+`--trade-date AUTO` resolves via `current_trade_date(now_jst())`. Outside the
+core session (06:00-21:00 JST) AUTO resolves to None and the command errors
+with exit 1. Pass an explicit `YYYY-MM-DD` to override.
+
+See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for verification examples.
 
 ## Legacy catalog (read-only source of parts)
 
@@ -67,4 +115,5 @@ See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for full setup and operational details.
 
 ## Next step
 
-Execute **WP0** in `docs/03-implementation-playbook.md`, using `docs/04-reuse-migration-playbook.md` for any legacy port.
+Execute **WP7** in `docs/03-implementation-playbook.md` (Measure/Improve/strategy update).
+WP0-WP6 are complete.

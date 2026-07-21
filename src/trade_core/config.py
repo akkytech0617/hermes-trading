@@ -51,6 +51,12 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
 
     # ledger の DB パスを解決する
     ledger_cfg = cfg.get("ledger", {})
+
+    db_override = os.environ.get("TRADE_CORE_DB_PATH")
+    if db_override:
+        ledger_cfg["db_path"] = db_override
+        cfg["ledger"] = ledger_cfg
+
     if not ledger_cfg.get("db_path"):
         ledger_cfg["db_path"] = str(DEFAULT_DB_PATH)
         cfg["ledger"] = ledger_cfg

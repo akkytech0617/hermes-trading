@@ -25,6 +25,7 @@ _REQUIRED_TABLES = {
     "improvements",
     "loop_runs",
     "runtime_state",
+    "job_runs",
 }
 
 
@@ -41,7 +42,7 @@ def repo() -> LedgerRepository:
 
 
 def test_l1_migrate_creates_all_tables():
-    """L1: 新規 DB は必須テーブル 13 個すべてを持つ。"""
+    """L1: 新規 DB は必須テーブル 14 個すべてを持つ。"""
     conn = get_connection(":memory:")
     tables = {
         r[0]
@@ -53,12 +54,12 @@ def test_l1_migrate_creates_all_tables():
     assert _REQUIRED_TABLES.issubset(tables)
 
 
-def test_schema_version_is_2():
-    """WP5 Runtime migration 適用後のバージョンは 2 である。"""
+def test_schema_version_is_3():
+    """WP6 Jobs migration 適用後のバージョンは 3 である。"""
     conn = get_connection(":memory:")
     version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     conn.close()
-    assert version == 2
+    assert version == 3
 
 
 def test_migrate_is_idempotent(tmp_path):
@@ -69,7 +70,7 @@ def test_migrate_is_idempotent(tmp_path):
     conn2 = get_connection(db_path)  # 再適用やエラーにならないこと
     version = conn2.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     conn2.close()
-    assert version == 2
+    assert version == 3
 
 
 # ── インテント：順序 ─────────────────────────────────────────────────────────
@@ -1004,3 +1005,161 @@ def test_get_fill_progress_not_found_raises(repo: LedgerRepository):
     """get_fill_progress: 存在しない intent_id は ValueError。"""
     with pytest.raises(ValueError, match="Intent not found"):
         repo.get_fill_progress("nonexistent")
+
+
+# ── ジョブ実行追跡 ───────────────────────────────────────────────────────────
+
+
+class TestJobRuns:
+    """job_runs テーブルと LedgerRepository のジョブ実行追跡メソッドのテスト。"""
+
+    def test_start_job_run_inserts_running_row(self, repo: LedgerRepository):
+        """start_job_run: running 状態の行が挿入され、ID が返される。"""
+        job_id = repo.start_job_run("research", "run-2026-07-21")
+        row = repo.conn.execute(
+            "SELECT * FROM job_runs WHERE id=?", (job_id,)
+        ).fetchone()
+        assert row["job_name"] == "research"
+        assert row["run_id"] == "run-2026-07-21"
+        assert row["status"] == "running"
+        assert row["finished_at"] is None
+
+    def test_job_run_start_and_finish_success(self, repo: LedgerRepository):
+        """start_job_run → finish_job_run で success 状態に遷移する。"""
+        job_id = repo.start_job_run("research", "run-1")
+        repo.finish_job_run(job_id, "success")
+        row = repo.conn.execute(
+            "SELECT * FROM job_runs WHERE id=?", (job_id,)
+        ).fetchone()
+        assert row["status"] == "success"
+        assert row["finished_at"] is not None
+
+    def test_finish_job_run_success(self, repo: LedgerRepository):
+        """finish_job_run: running -> success に遷移し finished_at が設定される。"""
+        job_id = repo.start_job_run("measure", "run-1")
+        repo.finish_job_run(job_id, "success")
+        row = repo.conn.execute(
+            "SELECT * FROM job_runs WHERE id=?", (job_id,)
+        ).fetchone()
+        assert row["status"] == "success"
+        assert row["finished_at"] is not None
+        assert row["error_json"] is None
+
+    def test_finish_job_run_already_finished_raises(self, repo: LedgerRepository):
+        """finish_job_run: 既に終了した行に対しては ValueError。"""
+        job_id = repo.start_job_run("improve", "run-1")
+        repo.finish_job_run(job_id, "success")
+        with pytest.raises(ValueError, match="already finished"):
+            repo.finish_job_run(job_id, "failed")
+
+    def test_job_run_finish_failed_with_error(self, repo: LedgerRepository):
+        """finish_job_run: failed 時に error_json を保存する。"""
+        job_id = repo.start_job_run("policy", "run-1")
+        repo.finish_job_run(job_id, "failed", error_json='{"error":"test"}')
+        row = repo.conn.execute(
+            "SELECT * FROM job_runs WHERE id=?", (job_id,)
+        ).fetchone()
+        assert row["status"] == "failed"
+        assert row["error_json"] == '{"error":"test"}'
+        assert row["finished_at"] is not None
+
+    def test_finish_job_run_invalid_status_raises(self, repo: LedgerRepository):
+        """finish_job_run: success/failed 以外は ValueError。"""
+        job_id = repo.start_job_run("research", "run-1")
+        with pytest.raises(ValueError, match="Invalid status"):
+            repo.finish_job_run(job_id, "running")
+
+    def test_get_job_runs_by_run_id(self, repo: LedgerRepository):
+        """get_job_runs: 同一 run_id のジョブを started_at 順に返す。"""
+        repo.start_job_run("research", "batch-1")
+        repo.start_job_run("policy", "batch-1")
+        repo.start_job_run("measure", "batch-2")
+        rows = repo.get_job_runs("batch-1")
+        assert len(rows) == 2
+        assert [r["job_name"] for r in rows] == ["research", "policy"]
+
+
+# ── Research 読み取りヘルパー ────────────────────────────────────────────────
+
+
+class TestResearchHelpers:
+    """has_observations / has_decisions / list_observations / list_recent_market_flags のテスト。"""
+
+    def test_has_observations_true_after_insert(self, repo: LedgerRepository):
+        """has_observations: observations 挿入後に True を返す。"""
+        assert repo.has_observations("2026-07-08") is False
+        repo.insert_observation("2026-07-08", payload_json='{"x": 1}')
+        assert repo.has_observations("2026-07-08") is True
+
+    def test_has_observations_ignores_market_snapshots(self, repo: LedgerRepository):
+        """has_observations: market_snapshots は観測数にカウントしない。"""
+        repo.insert_market_snapshots(
+            "cycle-1", "2026-07-08", [("US.AAA", 100.0, False)]
+        )
+        assert repo.has_observations("2026-07-08") is False
+
+    def test_has_observations_false_empty(self, repo: LedgerRepository):
+        """has_observations: observations がない場合は False を返す。"""
+        assert repo.has_observations("2026-07-08") is False
+
+    def test_has_decisions_true_after_intent(self, repo: LedgerRepository):
+        """has_decisions: intent 挿入後に True を返す。"""
+        assert repo.has_decisions("2026-07-08") is False
+        repo.insert_intent("i1", "2026-07-08", "US.AAA", "BUY", 1)
+        assert repo.has_decisions("2026-07-08") is True
+
+    def test_has_decisions_true_after_hold_decision(self, repo: LedgerRepository):
+        """has_decisions: hold_decision 挿入後に True を返す。"""
+        assert repo.has_decisions("2026-07-08") is False
+        repo.insert_hold_decision("2026-07-08", "no_signal")
+        assert repo.has_decisions("2026-07-08") is True
+
+    def test_has_decisions_false_empty(self, repo: LedgerRepository):
+        """has_decisions: intents と hold_decisions がない場合は False を返す。"""
+        assert repo.has_decisions("2026-07-08") is False
+
+    def test_list_observations(self, repo: LedgerRepository):
+        """list_observations: trade_date 指定で時系列降順に返す。"""
+        repo.conn.execute(
+            "INSERT INTO observations (trade_date, payload_json, ts) VALUES (?, ?, ?)",
+            ("2026-07-08", '{"n": 1}', "2026-07-08T10:00:00+09:00"),
+        )
+        repo.conn.execute(
+            "INSERT INTO observations (trade_date, payload_json, ts) VALUES (?, ?, ?)",
+            ("2026-07-08", '{"n": 2}', "2026-07-08T11:00:00+09:00"),
+        )
+        repo.conn.execute(
+            "INSERT INTO observations (trade_date, payload_json, ts) VALUES (?, ?, ?)",
+            ("2026-07-09", '{"n": 3}', "2026-07-09T10:00:00+09:00"),
+        )
+        rows = repo.list_observations("2026-07-08")
+        assert len(rows) == 2
+        assert [r["payload_json"] for r in rows] == ['{"n": 2}', '{"n": 1}']
+
+    def test_list_recent_market_flags(self, repo: LedgerRepository):
+        """list_recent_market_flags: 最新の市場フラグを時系列降順で返す。"""
+        repo.conn.execute(
+            "INSERT INTO market_flags (kind, severity, ts) VALUES (?, ?, ?)",
+            ("price_spike", "warning", "2026-07-08T10:00:00+09:00"),
+        )
+        repo.conn.execute(
+            "INSERT INTO market_flags (kind, severity, ts) VALUES (?, ?, ?)",
+            ("session_closed", "info", "2026-07-08T11:00:00+09:00"),
+        )
+        rows = repo.list_recent_market_flags(limit=5)
+        assert len(rows) == 2
+        assert rows[0]["kind"] == "session_closed"
+        assert rows[1]["kind"] == "price_spike"
+
+    def test_get_active_policy_version(self, repo: LedgerRepository):
+        """get_active_policy_version: 最新の active バージョンを返す。"""
+        repo.upsert_policy("p1", 1, "active", capital_share=0.2)
+        repo.upsert_policy("p1", 2, "active", capital_share=0.3)
+        repo.upsert_policy("p1", 3, "paused", capital_share=0.4)
+        result = repo.get_active_policy_version("p1")
+        assert result == (2, 0.3)
+
+    def test_get_active_policy_version_none(self, repo: LedgerRepository):
+        """get_active_policy_version: active がない policy_id は None。"""
+        repo.upsert_policy("p1", 1, "proposed", capital_share=0.2)
+        assert repo.get_active_policy_version("p1") is None

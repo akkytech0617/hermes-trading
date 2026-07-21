@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "source_run_id": {"type": "string"},
+    "intents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "symbol": {"type": "string"},
+          "side": {"type": "string", "enum": ["BUY", "SELL"]},
+          "qty": {"type": "integer", "minimum": 1},
+          "limit_price": {"type": ["number", "null"]},
+          "order_style": {"type": "string", "enum": ["LIMIT", "MARKETISH"]},
+          "reason_code": {"type": "string"},
+          "policy_id": {"type": ["string", "null"]}
+        },
+        "required": ["symbol", "side", "qty", "limit_price", "order_style", "reason_code", "policy_id"]
+      }
+    },
+    "holds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "policy_id": {"type": ["string", "null"]},
+          "reason_code": {"type": "string"},
+          "note": {"type": "string"}
+        },
+        "required": ["policy_id", "reason_code", "note"]
+      }
+    }
+  },
+  "required": ["schema_version", "source_run_id", "intents", "holds"]
+}

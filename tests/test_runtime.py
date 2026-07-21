@@ -336,3 +336,19 @@ def test_r13_runtime_imports_no_llm_modules():
     for path in runtime_dir.glob("*.py"):
         source = path.read_text(encoding="utf-8").lower()
         assert all(name not in source for name in forbidden), path
+
+
+def test_r14_account_snapshot_is_written(repo: LedgerRepository):
+    broker = FakeBroker(last_prices={}, initial_cash=10_000)
+    broker.set_last_price("US.AAPL", 150.0)
+
+    result = _runtime(repo, broker).run_cycle(TRADE_DATE)
+
+    snapshot = json.loads(repo.get_runtime_state("account_snapshot") or "{}")
+    assert snapshot["cycle_id"] == result.cycle_id
+    assert isinstance(snapshot["cash"], float)
+    assert snapshot["cash"] > 0
+    assert isinstance(snapshot["portfolio_value"], float)
+    assert snapshot["portfolio_value"] >= snapshot["cash"]
+    assert snapshot["portfolio_value"] == snapshot["cash"]
+    assert isinstance(snapshot["ts"], str)

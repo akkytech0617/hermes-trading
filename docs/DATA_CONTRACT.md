@@ -3,6 +3,12 @@
 Source: `docs/02-architecture-decisions-and-detailed-design.md` Part C (C3, C4).
 This file will be expanded as each WP implements its tables.
 
+## DB Path Resolution (WP6)
+
+`config/default.yaml` の `ledger.db_path` が既定の DB パス。
+環境変数 `TRADE_CORE_DB_PATH` を設定すると config より優先して上書きする
+（`config.load_config()` で解決）。テストやジョブ実行で別 DB を指定するのに使う。
+
 ## trade_date Rule (critical bug-prevention)
 
 All daily queries must use this rule and `session_window(trade_date)` only.
@@ -77,7 +83,7 @@ Dedup suppression key: `(symbol, side, reason_code, policy_id, trade_date)`
 | runtime_state | key | value_json | consecutive_no_change, last_heartbeat, reconcile_drift_symbols |
 | market_snapshots (WP5) | id (auto) | ts, trade_date, symbol, last, payload_json | Runtime price snapshots, separate from Research observations |
 | trades (WP7) | id (auto) | intent_id_open, intent_id_close, symbol, qty, entry_px, exit_px, pnl_abs, pnl_pct, holding_seconds, exit_reason, policy_id, policy_version | Realized P&L per SELL with Policy attribution |
-| job_runs (WP6) | id (auto) | job_name, run_id, started_at, finished_at, status, error_json | Hermes job start/success/fail/structured error tracking |
+| job_runs (WP6 implemented) | id (auto) | job_name, run_id, started_at, finished_at, status, error_json | Hermes job start/success/fail/structured error tracking |
 | performance_snapshots (WP7) | id (auto) | trade_date, policy_id, policy_version, realized_pnl, trade_count, win_rate | Daily performance aggregation per Policy/version |
 
 ### Intent Status Transitions (server-side enforced)
@@ -188,13 +194,15 @@ Runtime が記録する価格スナップショットは専用 `market_snapshots
 Research `observations` と分離する。execution snapshot だけでは `research_ok` に
 ならない（R10）。
 
-## BUY Clamp Contract (WP5/WP6)
+## BUY Clamp Contract (WP5 + WP6, both stages implemented)
 
-BUY 数量は2段階で `max_qty_for_buy` へクランプする:
+BUY 数量は2段階で `max_qty_for_buy` へクランプする。両段階とも実装済み:
 
-1. **Intent 保存時（WP6）**: `intents write` 検証で BUY qty を
-   `max_qty_for_buy(portfolio_value, cash, entry_price, ...)` へクランプまたは拒否。
-2. **発注直前（WP5）**: Runtime drain が BUY Intent の qty を発注前に再クランプ。
+1. **Intent 保存時（WP6 実装済み）**: `intents write` 検証で BUY qty を
+   `max_qty_for_buy(portfolio_value, cash, entry_price, one_trade_cap, hard_dd, capital_share)`
+   へクランプまたは拒否。`account_snapshot` が無い場合は fail-open（クランプせず
+   note のみ、最終防御は WP5 drain-time クランプ）。クランプ後 qty <= 0 の場合は保存を skip。
+2. **発注直前（WP5 実装済み）**: Runtime drain が BUY Intent の qty を発注前に再クランプ。
    クランプ後 qty <= 0 の場合は `rejected`。
 
 OQ-1 の BUY 上限は保存時と実行時の両方で強制される。
@@ -223,10 +231,19 @@ Position は建玉を作った Policy/version に帰属させる。
 - dangerous improvement は `awaiting_human` に留め、自動適用しない。
   承認は WP9 の operations CLI 経由。
 
-## job_runs Contract (WP6)
+## job_runs Contract (WP6 implemented)
 
 Hermes job の開始・成功・失敗・構造化エラーを `job_runs` に記録する。
 job 成功・失敗を `job_runs` と JSON error から追跡できる。
+
+`job_name` は CHECK 制約で `research|policy|measure|improve` のいずれかに限定される。
+`status` は `running|success|failed` のいずれか。開始時は `running`、
+`finish_job_run(job_run_id, status, error_json)` で終了状態を記録する。
+`start_job_run(job_name, run_id) -> int` が job_run_id を返す。
+Policy `intents write` は job_run を開始・終了記録し、検証失敗時は
+`failed` + error_json で記録してから例外を再送出する。
+
+マイグレーション: `ledger/migrations/003_jobs.sql`（schema_version 3）。
 
 ## Broker Port Data Contract (WP4 implemented)
 
@@ -297,7 +314,78 @@ class BrokerPort(Protocol):
 `trade_core.broker.opend` を直接 import してはならない。Runtime / drain は必ず
 `BrokerPort` 抽象経由で broker と対話する。
 
-## JSON Schemas (WP6 will implement)
+## account_snapshot Contract (WP6 implemented)
+
+Runtime は各 cycle で `{cash, portfolio_value, ts, cycle_id}` を
+`runtime_state["account_snapshot"]` へ JSON で書き込む。
+
+- `cash`: broker.cash() の値
+- `portfolio_value`: cash + market_value（建玉評価額）
+- `ts`: スナップショット時刻
+- `cycle_id`: 当該 cycle の UUID
+
+Policy `intents write` はこのスナップショットを `runtime_state` から読み出し、
+BUY clamp（`max_qty_for_buy`）の portfolio_value / cash 入力に使う。
+**スナップショットが無い場合は fail-open**: クランプを skip し note に記録する。
+最終防御は WP5 drain-time クランプが担う。
+
+## context CLI Contract (WP6 implemented)
+
+`context research|policy` は Ledger からのみ context を構築する（Broker を直接呼ばない）。
+
+- `context research`: universe、observations、market_flags を表示
+- `context policy`: active policies、open positions、risk 情報、account_snapshot を表示
+
+`--trade-date <YYYY-MM-DD>` で明示指定、または `--trade-date AUTO`（既定）で
+`current_trade_date(now_jst())` を呼ぶ。AUTO が core session 外で None になった場合は
+エラーメッセージを出して exit 1。
+
+## observation write Contract (WP6 implemented)
+
+`research/contract.py::save_observation(repo, trade_date, data) -> int` が
+observation を保存する。
+
+パイプライン: JSON Schema 検証（`research/schemas/observation.v1.json`） ->
+`repo.insert_observation(trade_date, payload_json, source_run_id)` ->
+observation id を返す。job_run は呼び出し側（CLI）で tracking する。
+
+## intents write Contract (WP6 implemented)
+
+`policy/contract.py::write_intents(repo, trade_date, data, settings, account_snapshot, run_id) -> WriteResult`
+が Intent/HOLD 保存のフルパイプラインを実行する。
+
+パイプライン（単一トランザクション内）:
+
+1. `start_job_run("policy", run_id)` で job_run 開始を記録
+2. JSON Schema 検証（`policy/schemas/intents.v1.json`）。失敗時は
+   `finish_job_run(failed, error_json)` してから例外を再送出
+3. `BEGIN IMMEDIATE` トランザクション開始
+4. holds 処理: policy_id が active か確認 -> `insert_hold_decision`
+5. intents 処理（各 intent について順に）:
+   - symbol 正規化（`normalize_symbol`）
+   - semantic check: BUY は LIMIT 必須 + limit_price > 0、SELL は LIMIT or MARKETISH
+   - universe / open position チェック（新規 BUY は universe or 既存 position のみ）
+   - policy version 解決（`get_active_policy_version`）
+   - position ownership チェック（`get_symbol_owner`、別 Policy 所有なら skip）
+   - `precheck_intent`（Safety ルール、blocklist、max_positions、oversell）
+   - BUY clamp（fail-open: `account_snapshot` 無い場合は skip、ある場合は
+     `max_qty_for_buy` へクランプ。qty 0 以下は skip）
+   - dedup: `insert_intent` が `idx_intents_dedup_active` で重複拒否
+     （`IntegrityError` を catch して skip）
+   - batch_positions へ反映（同一トランザクション内で連続 intent の一貫性）
+6. `COMMIT`。例外時は `ROLLBACK` + `finish_job_run(failed)` + 例外再送出
+7. 成功時は `finish_job_run(success)`
+
+`WriteResult` は `inserted`、`holds`、`clamped`、`skipped`（理由付きリスト）、
+`job_run_id` を返す。全ての hold/intent 処理は単一トランザクションで atomic。
+
+## JSON Schemas (WP6 implemented)
+
+JSON Schema ファイルは draft-07 形式で `schema_version=1`。パッケージデータとして
+バンドルされ、`jsonschema>=4,<5` ライブラリで検証する。
+
+- `src/trade_core/research/schemas/observation.v1.json`
+- `src/trade_core/policy/schemas/intents.v1.json`
 
 ### observation (write from Research job)
 

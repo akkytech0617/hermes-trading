@@ -1,6 +1,8 @@
 """trade-core の CLI エントリポイント。
 
-``--version``、``status``（スタブ）、``ledger init``、``runtime run`` を提供する。
+``--version``、``status``、``ledger init``、``runtime run``、
+``context research``、``context policy``、``observation write``、
+``intents write`` を提供する。
 """
 
 from __future__ import annotations
@@ -8,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import Any
 
 from . import __version__
 
@@ -67,6 +70,222 @@ def _cmd_runtime_run(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── 共通ヘルパー ───────────────────────────────────────────────────────
+
+
+def _resolve_trade_date(trade_date_arg: str) -> str | None:
+    """--trade-date AUTO または明示的日付を解決する。
+
+    AUTO の場合は ``current_trade_date(now_jst())`` を呼び出す。
+    コアセッション外で None になる場合はエラーメッセージを出力して None を返す。
+    """
+    if trade_date_arg == "AUTO":
+        from trade_core.util.timebase import current_trade_date, now_jst
+
+        td = current_trade_date(now_jst())
+        if td is None:
+            print(
+                "ERROR: AUTO trade_date resolved to None (outside core session "
+                "21:00-06:00 JST). Specify --trade-date YYYY-MM-DD explicitly.",
+                file=sys.stderr,
+            )
+            return None
+        return td
+    return trade_date_arg
+
+
+def _load_payload(path: str) -> dict[str, Any]:
+    """--file 引数から JSON ペイロードを読み込む。``-`` は stdin。"""
+    if path == "-":
+        return json.load(sys.stdin)
+    with open(path) as f:
+        return json.load(f)
+
+
+def _rows_to_dicts(rows: Any) -> list[dict[str, Any]]:
+    """sqlite3.Row のリストを dict のリストに変換する。"""
+    return [dict(row) for row in rows]
+
+
+# ── context サブコマンド ──────────────────────────────────────────────
+
+
+def _cmd_context_research(args: argparse.Namespace) -> int:
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.util.timebase import get_market_status, now_jst
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        output = {
+            "trade_date": trade_date,
+            "market_status": get_market_status(now_jst()).value,
+            "universe": _rows_to_dicts(repo.list_active_universe()),
+            "recent_observations": _rows_to_dicts(repo.list_observations(trade_date)),
+            "market_flags": _rows_to_dicts(repo.list_recent_market_flags()),
+        }
+        print(json.dumps(output, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
+
+
+def _cmd_context_policy(args: argparse.Namespace) -> int:
+    from trade_core.config import load_blocklist, load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.runtime.settings import RuntimeSettings
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        settings = RuntimeSettings.from_config(cfg, load_blocklist())
+
+        # account_snapshot を runtime_state から取得
+        snapshot_json = repo.get_runtime_state("account_snapshot")
+        account = json.loads(snapshot_json) if snapshot_json else None
+
+        positions = repo.get_open_positions()
+        open_slots = settings.max_positions - len(positions)
+
+        output = {
+            "trade_date": trade_date,
+            "active_policies": _rows_to_dicts(repo.list_active_policies()),
+            "positions": _rows_to_dicts(positions),
+            "account": account,
+            "open_slots": open_slots,
+            "observations": _rows_to_dicts(repo.list_observations(trade_date)),
+            "market_flags": _rows_to_dicts(repo.list_recent_market_flags()),
+            "risk": {
+                "max_positions": settings.max_positions,
+                "one_trade_cap": settings.one_trade_cap,
+                "forced_dd_pct": settings.forced_dd_pct,
+            },
+        }
+        print(json.dumps(output, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
+
+
+# ── observation write サブコマンド ────────────────────────────────────
+
+
+def _cmd_observation_write(args: argparse.Namespace) -> int:
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.research.contract import save_observation
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    try:
+        data = _load_payload(args.file)
+    except (json.JSONDecodeError, OSError) as e:
+        print(json.dumps({"error": str(e)}), file=sys.stderr)
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        run_id = data.get("source_run_id", "")
+        job_run_id = repo.start_job_run("research", run_id)
+        try:
+            obs_id = save_observation(repo, trade_date, data)
+            repo.finish_job_run(job_run_id, "success")
+            print(
+                json.dumps(
+                    {"observation_id": obs_id, "job_run_id": job_run_id},
+                    indent=2,
+                )
+            )
+            return 0
+        except Exception as e:
+            repo.finish_job_run(job_run_id, "failed", json.dumps({"error": str(e)}))
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+
+
+# ── intents write サブコマンド ────────────────────────────────────────
+
+
+def _cmd_intents_write(args: argparse.Namespace) -> int:
+    from trade_core.config import load_blocklist, load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.policy.contract import WriteResult, write_intents
+    from trade_core.runtime.settings import RuntimeSettings
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    try:
+        data = _load_payload(args.file)
+    except (json.JSONDecodeError, OSError) as e:
+        print(json.dumps({"error": str(e)}), file=sys.stderr)
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        settings = RuntimeSettings.from_config(cfg, load_blocklist())
+
+        # account_snapshot を runtime_state から取得（BUY クランプ用）
+        snapshot_json = repo.get_runtime_state("account_snapshot")
+        account_snapshot = json.loads(snapshot_json) if snapshot_json else None
+
+        run_id = data.get("source_run_id", "")
+        try:
+            result: WriteResult = write_intents(
+                repo,
+                trade_date=trade_date,
+                data=data,
+                settings=settings,
+                account_snapshot=account_snapshot,
+                run_id=run_id,
+            )
+            print(
+                json.dumps(
+                    {
+                        "inserted": result.inserted,
+                        "holds": result.holds,
+                        "clamped": result.clamped,
+                        "skipped": result.skipped,
+                        "job_run_id": result.job_run_id,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        except Exception as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+
+
+# ── パーサー構築 ──────────────────────────────────────────────────────
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="trade-core", description="trade-core CLI")
     parser.add_argument("--version", action="store_true", help="Print version and exit")
@@ -89,6 +308,66 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the resident AI-free execution loop",
     )
     sub_runtime_run.set_defaults(func=_cmd_runtime_run)
+
+    # context サブコマンド群
+    sub_context = sub.add_parser("context", help="Context retrieval for job prompts")
+    sub_context_sub = sub_context.add_subparsers(dest="context_command")
+
+    sub_context_research = sub_context_sub.add_parser(
+        "research", help="Show research context (universe, observations, flags)"
+    )
+    sub_context_research.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_context_research.set_defaults(func=_cmd_context_research)
+
+    sub_context_policy = sub_context_sub.add_parser(
+        "policy", help="Show policy context (policies, positions, risk)"
+    )
+    sub_context_policy.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_context_policy.set_defaults(func=_cmd_context_policy)
+
+    # observation サブコマンド群
+    sub_observation = sub.add_parser("observation", help="Observation operations")
+    sub_observation_sub = sub_observation.add_subparsers(dest="observation_command")
+    sub_observation_write = sub_observation_sub.add_parser(
+        "write", help="Write a validated observation to the ledger"
+    )
+    sub_observation_write.add_argument(
+        "--file",
+        required=True,
+        help="JSON file path, or - for stdin",
+    )
+    sub_observation_write.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_observation_write.set_defaults(func=_cmd_observation_write)
+
+    # intents サブコマンド群
+    sub_intents = sub.add_parser("intents", help="Policy intents operations")
+    sub_intents_sub = sub_intents.add_subparsers(dest="intents_command")
+    sub_intents_write = sub_intents_sub.add_parser(
+        "write", help="Write validated policy intents to the ledger"
+    )
+    sub_intents_write.add_argument(
+        "--file",
+        required=True,
+        help="JSON file path, or - for stdin",
+    )
+    sub_intents_write.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_intents_write.set_defaults(func=_cmd_intents_write)
 
     return parser
 

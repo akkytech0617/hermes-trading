@@ -887,3 +887,107 @@ class LedgerRepository:
                 "UPDATE loop_runs SET notes = notes || ? WHERE id=?",
                 (f"\n{step}: {notes}", run_id),
             )
+
+    # ── ジョブ実行追跡 ────────────────────────────────────────────────────────
+
+    def start_job_run(self, job_name: str, run_id: str) -> int:
+        """ジョブ実行を開始し、job_runs 行の ID を返す。"""
+        cur = self._conn.execute(
+            "INSERT INTO job_runs (job_name, run_id) VALUES (?, ?)",
+            (job_name, run_id),
+        )
+        return cur.lastrowid  # type: ignore[return-value]
+
+    def finish_job_run(
+        self,
+        row_id: int,
+        status: str,
+        error_json: str | None = None,
+    ) -> None:
+        """job_runs 行を終了状態に遷移する。
+
+        Parameters
+        ----------
+        row_id:
+            job_runs テーブルの主キー ``id``。
+        status:
+            ``success`` または ``failed``。
+        error_json:
+            失敗時の詳細情報を含む JSON 文字列。success 時は ``None``。
+        """
+        if status not in {"success", "failed"}:
+            raise ValueError(
+                f"Invalid status '{status}'. Must be 'success' or 'failed'"
+            )
+        row = self._conn.execute(
+            "SELECT status FROM job_runs WHERE id=?", (row_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Job run not found: {row_id}")
+        if row["status"] != "running":
+            raise ValueError(
+                f"Job run {row_id} is already finished with status '{row['status']}'"
+            )
+        self._conn.execute(
+            """UPDATE job_runs SET status=?, finished_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours'), error_json=?
+               WHERE id=?""",
+            (status, error_json, row_id),
+        )
+
+    def get_job_runs(self, run_id: str) -> list[sqlite3.Row]:
+        """外部 run_id に紐づく job_runs 行を開始時刻順に返す。"""
+        return self._conn.execute(
+            "SELECT * FROM job_runs WHERE run_id=? ORDER BY started_at",
+            (run_id,),
+        ).fetchall()
+
+    # ── Research 読み取りヘルパー ─────────────────────────────────────────────
+
+    def has_observations(self, trade_date: str) -> bool:
+        """指定 trade_date に observations が 1 件以上存在するかを返す。"""
+        row = self._conn.execute(
+            "SELECT 1 FROM observations WHERE trade_date=? LIMIT 1", (trade_date,)
+        ).fetchone()
+        return row is not None
+
+    def has_decisions(self, trade_date: str) -> bool:
+        """指定 trade_date に intents または hold_decisions が 1 件以上存在するかを返す。"""
+        row = self._conn.execute(
+            "SELECT 1 FROM intents WHERE trade_date=? LIMIT 1", (trade_date,)
+        ).fetchone()
+        if row is not None:
+            return True
+        row = self._conn.execute(
+            "SELECT 1 FROM hold_decisions WHERE trade_date=? LIMIT 1", (trade_date,)
+        ).fetchone()
+        return row is not None
+
+    def list_observations(self, trade_date: str, limit: int = 10) -> list[sqlite3.Row]:
+        """指定 trade_date の observations を時系列降順で返す。"""
+        return self._conn.execute(
+            """SELECT * FROM observations WHERE trade_date=?
+               ORDER BY ts DESC, id DESC LIMIT ?""",
+            (trade_date, limit),
+        ).fetchall()
+
+    def list_recent_market_flags(self, limit: int = 20) -> list[sqlite3.Row]:
+        """最新の市場フラグを時系列降順で返す。"""
+        return self._conn.execute(
+            "SELECT * FROM market_flags ORDER BY ts DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+
+    def get_active_policy_version(
+        self,
+        policy_id: str,
+    ) -> tuple[int, float] | None:
+        """指定 policy_id の最新 active バージョンを (version, capital_share) で返す。"""
+        row = self._conn.execute(
+            """SELECT version, capital_share FROM policies
+               WHERE policy_id=? AND status='active'
+               ORDER BY version DESC LIMIT 1""",
+            (policy_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return int(row["version"]), float(row["capital_share"])

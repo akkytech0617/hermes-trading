@@ -506,7 +506,7 @@ pytest -q tests/test_runtime.py
 
 ---
 
-## WP6 — Hermes Research/Policy 契約
+## WP6 — Hermes Research/Policy 契約 (DONE)
 
 ### 目的
 
@@ -559,23 +559,23 @@ Research/Policy の成果物を検証・監査して Ledger へ渡せる。
 `intents write` は validation + global max3 re-filter + dedup +
 symbol正規化 + BUY clamp + INSERT intents/holds を行う。
 
-### テスト
+### テスト（結果: C1〜C6 全て green）
 
-| ID | 内容 |
-|----|------|
-| C1 | valid な Research/Policy output を保存できる |
-| C2 | invalid schema は nonzero exit となり、部分保存しない |
-| C3 | HOLD は Order を作らず `decide_ok` を満たす |
-| C4 | 過大 BUY、最大 Position 数、Policy 帰属違反を保存前に補正または拒否する |
-| C5 | job 成功・失敗を `job_runs` と JSON error から追跡できる |
-| C6 | execution snapshot は Research freshness に影響しない |
+| ID | 内容 | 結果 |
+|----|------|------|
+| C1 | valid な Research/Policy output を保存できる | green |
+| C2 | invalid schema は nonzero exit となり、部分保存しない | green |
+| C3 | HOLD は Order を作らず `decide_ok` を満たす | green |
+| C4 | 過大 BUY、最大 Position 数、Policy 帰属違反を保存前に補正または拒否する | green |
+| C5 | job 成功・失敗を `job_runs` と JSON error から追跡できる | green |
+| C6 | execution snapshot は Research freshness に影響しない | green |
 
 ### DoD
 
-- [ ] C1〜C6 が成功する
-- [ ] synthetic Research/Policy payload が契約経由で Ledger へ到達する
-- [ ] OQ-1 の BUY 上限が保存時と実行時の両方で強制される
-- [ ] DATA_CONTRACT に例 JSON が載っている
+- [x] C1〜C6 が成功する
+- [x] synthetic Research/Policy payload が契約経由で Ledger へ到達する
+- [x] OQ-1 の BUY 上限が保存時と実行時の両方で強制される
+- [x] DATA_CONTRACT に例 JSON が載っている
 
 ### 完了後の状態
 
@@ -592,6 +592,44 @@ Hermes が監査可能な Research/Policy artifact を供給し、Runtime がそ
 5. 失敗したら成功と書かない
 
 （Hermes 実ジョブ登録は WP8 でも可。雛形自体はこの WP）
+
+### 実装メモ（WP6 完了・2026-07-21）
+
+**状態: DONE**（348 tests green, 5 deselected）
+
+実装したもの:
+
+- `ledger/migrations/003_jobs.sql`: `job_runs` テーブル（job_name CHECK
+  research|policy|measure|improve、status CHECK running|success|failed、
+  error_json）。schema_version 3。indexes: `idx_job_runs_run_id`、
+  `idx_job_runs_job_name_status`。
+- `ledger/repository.py` 追加メソッド: `start_job_run`、`finish_job_run`、
+  `get_job_runs`、`has_observations`、`has_decisions`、`list_observations`、
+  `list_recent_market_flags`、`get_active_policy_version`。
+- `runtime/loop.py`: 各 cycle で `{cash, portfolio_value, ts, cycle_id}` を
+  `runtime_state["account_snapshot"]` へ書き込む。
+- `research/contract.py`: `validate_observation(data)`、
+  `save_observation(repo, trade_date, data) -> int`。
+- `policy/contract.py`: `WriteResult` dataclass、
+  `validate_intents_payload(data)`、
+  `write_intents(repo, trade_date, data, settings, account_snapshot, run_id) -> WriteResult`
+  （semantic checks、BUY clamp fail-open、dedup、job_run tracking、単一トランザクション）。
+- `research/schemas/observation.v1.json`、`policy/schemas/intents.v1.json`
+  （draft-07、schema_version=1、package-data でバンドル）。
+- `cli.py`: `context research|policy --trade-date <D|AUTO>`、
+  `observation write --file F`、`intents write --file F`。TRADE_CORE_DB_PATH 環境変数で
+  DB パス上書き（config.load_config で解決）。
+- `jobs/research_prompt.md`、`jobs/policy_prompt.md`: ジョブ用プロンプト雛形。
+- `pyproject.toml`: `jsonschema>=4,<5` 依存追加、schema ファイルの package-data 指定。
+
+設計決定（承認済み）:
+
+1. **jsonschema ライブラリ** で構造検証。スキーマファイルを package-data としてバンドル。
+2. **fail-open** for BUY clamp: `account_snapshot` が無い場合はクランプを skip し note に
+   記録。最終防御は WP5 drain-time クランプ。
+3. **AUTO trade_date 厳格**: `current_trade_date(now_jst())` が core session 外で None を
+   返した場合はエラーで exit 1。
+4. **BUY は必ず LIMIT** で limit_price > 0。SELL は LIMIT or MARKETISH。
 
 ---
 
@@ -890,3 +928,4 @@ git init
 |-----|------|------|
 | 0.1 | 2026-07-09 | 初版。方式決定ドキュメントに基づく実装分解 |
 | 0.2 | 2026-07-21 | 承認済み計画へ同期。WP5-WP8 再定義、WP9 追加。pause/resume 廃止、常駐 Runtime lifecycle、market_snapshots、reconcile BUY gate、BUY clamp 二段階、Position 帰属、safe/dangerous improvement、WP8 3-loop SIM、WP9 保守 API |
+| 0.3 | 2026-07-21 | WP6 完了。実装メモ追加（migration 003、contract modules、CLI、job prompts、jsonschema） |

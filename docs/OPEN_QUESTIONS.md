@@ -12,9 +12,11 @@ Record design conflicts discovered during implementation without silently overri
 - リスク: 配線を忘れると「キャップは LLM の自制任せ」となり、旧システムと同型の穴になる。
 - 対応方針（要決定）: WP5 の drain precheck または WP6 の intents write 検証で
   BUY qty を `max_qty_for_buy` により clamp/deny する。実装した WP の DoD に含めること。
-- ステータス: **CLOSED**（承認済み計画 WP5/WP6 で解決）
+- ステータス: **CLOSED**（WP5 drain-time clamp + WP6 write-time clamp 両方実装済み）
   BUY 数量は Intent 保存時（WP6 `intents write`）と発注直前（WP5 drain）の
-  両方で `max_qty_for_buy` へクランプする。DATA_CONTRACT の BUY Clamp Contract 参照。
+  両方で `max_qty_for_buy` へクランプする。WP6 write-time clamp は
+  `account_snapshot` が無い場合 fail-open（クランプを skip、最終防御は WP5 drain-time）。
+  DATA_CONTRACT の BUY Clamp Contract 参照。
 
 ## OQ-2: ブローカーポジション ⇔ Ledger の初期 reconcile が未解決
 
