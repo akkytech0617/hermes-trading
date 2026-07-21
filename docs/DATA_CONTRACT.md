@@ -22,22 +22,26 @@ session_window(trade_date) = [trade_date T21:00:00+09:00, trade_date+1 T06:00:00
 
 ```
                  +----------+
-                 | pending  |<--- Policy/Safety/Human insert
+                 | pending  |<--- Policy/Safety/Human insert (always pending)
                  +----+-----+
                       | drain picks
                       v
                  +----------+
          +-------|submitted |-------+
          |       +----+-----+       |
-         | reject    | fill/partial | expire/cancel
+         | reject    | fill         | expire/cancel
          v            v             v
    +----------+ +----------+ +----------+
    | rejected | | filled   | | cancelled|
-   +----------+ | /partial | +----------+
-                +----------+
+   +----------+ +----------+ +----------+
 ```
 
 Terminal states: `filled`, `rejected`, `cancelled`, `expired`
+
+**部分約定:** `partial` は独立した status ではない。部分約定中は intent は
+`submitted` のままで、`SUM(fills.qty)` と `intent.qty` の比較で進捗を導出する。
+累積約定数が `intent.qty` に達した時に `submitted -> filled` に遷移する
+（`record_fill()` が自動判定する）。
 
 Intent priorities:
 - P0: forced SELL (drawdown)
@@ -46,6 +50,13 @@ Intent priorities:
 - P3: BUY
 
 Dedup suppression key: `(symbol, side, reason_code, policy_id, trade_date)`
+
+**重複抑制はDBが原子的に保証する。** 正規化済み symbol を含む上記キーに対し、
+`pending/submitted` のみを対象とする partial unique index
+（`idx_intents_dedup_active`）が重複 INSERT を拒否する。
+`policy_id` が `NULL` の場合は `COALESCE(policy_id, '__none__')` で代替比較する。
+終端状態（filled/rejected/cancelled/expired）は対象外のため、rejected 後の
+再投入を許可する。同時 INSERT 競合は `sqlite3.IntegrityError` で呼び出し側へ通知される。
 
 ## Schema Tables (WP2 implemented)
 
@@ -66,6 +77,10 @@ Dedup suppression key: `(symbol, side, reason_code, policy_id, trade_date)`
 | runtime_state | key | value_json | paused, consecutive_no_change, last_heartbeat |
 
 ### Intent Status Transitions (server-side enforced)
+
+**新規 Intent は必ず `pending` で作成される。** `insert_intent()` に status 引数は
+なく、SQL で `'pending'` が固定される。以後の状態遷移は `update_intent_status()`
+または `record_fill()` を通じてのみ行う。
 
 Allowed transitions:
 - `pending` -> `submitted`, `cancelled`
@@ -88,6 +103,38 @@ Any transition not in this list raises `ValueError` from `update_intent_status()
 - `idx_intents_status_priority_ts` ON intents(status, priority, ts)
 - `idx_intents_symbol_status` ON intents(symbol, status)
 - `idx_observations_trade_date` ON observations(trade_date)
+- `idx_intents_dedup_active` UNIQUE ON intents(symbol, side, reason_code, COALESCE(policy_id,'__none__'), trade_date) WHERE status IN ('pending','submitted')
+
+## Quantity Contract (integer shares only)
+
+全ての数量カラム（`intents.qty`、`orders.qty`、`fills.qty`、`positions.qty`）は
+`INTEGER` で、`CHECK (typeof(qty)='integer' AND qty > 0)` 制約を持つ。
+`positions.qty` のみクローズ時 0 を許可する（`>= 0`）。
+
+Python 境界でも `_validate_qty()` が `bool`、`float`、0 以下を拒否する。
+ドメイン型 `Intent.qty: int`、`PortfolioSnapshot.positions: dict[str, int]`。
+
+## Symbol Normalization
+
+システム内部では銘柄コードを常に `US.<TICKER>` 形式で扱う。
+`normalize_symbol()` が全ての入力境界（`insert_intent`、`insert_order`、
+`apply_fill_to_position`、`upsert_universe_symbol`、`insert_market_flag`）で
+呼ばれる。空文字・`US.` 以外の市場プレフィックス（例: `HK.00700`）は拒否する。
+
+ブロックリスト比較は `ticker_root()` で `US.` を除去して bare ticker と照合する。
+
+## Atomic Fill Recording
+
+`record_fill(order_id, fill_qty, fill_px)` が約定反映の標準 API である。
+単一トランザクション（`BEGIN IMMEDIATE`）内で以下を原子的に実行する:
+
+1. fills テーブルに約定行を挿入
+2. positions テーブルの建玉を更新
+3. orders テーブルの状態を更新（`filled` or `partially_filled`）
+4. 累積約定数 >= intent.qty の場合、intent を `filled` に遷移
+
+途中で一つでも失敗すれば `ROLLBACK` し、全操作を開始前の状態へ戻す。
+overfill（累積約定数 > intent.qty）と oversell（建玉不足）の両方を事前検証する。
 
 ## Domain Pure Functions (WP3 implemented)
 
@@ -113,14 +160,83 @@ Per-policy risk adjustment is done by lowering `one_trade_cap` at the call site.
 
 ### Safety precheck rules (short-circuit order)
 
-1. `qty <= 0` -> Deny
+1. `qty` not positive integer (bool excluded) -> Deny
 2. Side not BUY/SELL -> Deny
-3. Symbol in blocklist (ticker root, `US.` prefix stripped) -> Deny
+3. Symbol in blocklist (ticker root, `ticker_root()` strips `US.`) -> Deny
 4. SELL: not held or oversell (qty > held) -> Deny
 5. BUY: new symbol when `len(positions) >= max_positions` -> Deny
 6. All passed -> Allow
 
 SELL intents are never size-limited by the precheck (notional size does not affect safety).
+
+## Broker Port Data Contract (WP4 implemented)
+
+Runtime / drain は broker 実装を差し替え可能にするため、``trade_core.broker.port.BrokerPort``
+Protocol にのみ依存する。broker/opend を直接 import しない（B4 テストで担保）。
+
+### Dataclass Types (`trade_core.broker.types`)
+
+| Type | Field | Type | Notes |
+|------|-------|------|-------|
+| `Quote` | symbol | str | 正規化済み `US.<T>` |
+| | last | float | 最終価格 |
+| | invalid | bool | True → `last<=0`、Safety は skip + flag（RUNTIME）|
+| `PlaceOrderRequest` | symbol | str | 正規化済み |
+| | side | str | `BUY` / `SELL` |
+| | qty | int | 正の整数（bool 除外）|
+| | order_style | str | `LIMIT` / `MARKETISH` |
+| | limit_price | float \| None | LIMIT 必須・正、None 許容は MARKETISH |
+| | reason_code | str | optional |
+| | intent_id | str \| None | optional |
+| `PlaceOrderResult` | broker_order_id | str | |
+| | status | str | `submitted` / `rejected` |
+| | note | str | 任意の補足 |
+| `OrderStatus` | broker_order_id | str | |
+| | status | str | `submitted`/`partially_filled`/`filled`/`rejected`/`cancelled`/`expired` |
+| | filled_qty | int | 0 以上（int・bool 除外）|
+| | avg_px | float \| None | |
+| | note | str | |
+| `BrokerPosition` | symbol | str | 正規化済み |
+| | qty | int | 0 以上（flat は 0）|
+| | avg_cost | float | 0 以上 |
+
+### Exception Hierarchy (`trade_core.broker.errors`)
+
+| Class | 階層 | drain 動作（WP5 で実装） |
+|-------|------|--------------------------|
+| `BrokerError` | base | catch-all |
+| `TransientBrokerError` | transient | intent を `pending` 維持、再試行 |
+| `FatalBrokerError` | fatal | intent を `rejected` に遷移 |
+| `OrderRejectedError` | fatal | 拒否理由付き |
+| `InsufficientCashError` | fatal | 現金不足による BUY 拒否 |
+| `UnknownSymbolError` | fatal | ブローカーが ticker 不認識 |
+| `OversellBrokerError` | fatal | DB 側で抜け落ちた SELL |
+| `MarketClosedError` | transient | セッション再開後に再試行 |
+
+### BrokerPort Protocol (`trade_core.broker.port`)
+
+```python
+class BrokerPort(Protocol):
+    def quotes(self, symbols: list[str]) -> dict[str, Quote]: ...
+    def place(self, req: PlaceOrderRequest) -> PlaceOrderResult: ...
+    def cancel(self, broker_order_id: str) -> None: ...
+    def poll_order(self, broker_order_id: str) -> OrderStatus: ...
+    def positions(self) -> list[BrokerPosition]: ...
+    def cash(self) -> float: ...
+```
+
+実装:
+
+- `FakeBroker`: 純 Python dict 状態。LIMIT touch 即 fill / 非 touch `submitted` 維持、
+  MARKETISH SELL は `last*(1-slip)`、rejects/oversell/insufficient_cash を再現。
+- `OpenDBroker`: LEGACY `opend-skills` (place_order.py, get_snapshot.py, get_orders.py,
+  cancel_order.py) を `subprocess.run` で呼び出す薄いラッパ。
+
+### Import Graph Rule (B4)
+
+`src/trade_core/` 配下の **非 `broker/` パッケージのモジュール** は
+`trade_core.broker.opend` を直接 import してはならない。Runtime / drain は必ず
+`BrokerPort` 抽象経由で broker と対話する。
 
 ## JSON Schemas (WP6 will implement)
 
