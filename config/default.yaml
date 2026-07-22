@@ -48,6 +48,8 @@ broker:
   opend_host: "127.0.0.1"
   # OpenD の接続先ポート
   opend_port: 11111
+  # 取引市場（get_portfolio / get_orders / cancel_order の --market 引数）
+  market: "US"
   # MARKETISH SELL の指値を最新価格から下げる比率
   marketish_slip: 0.005
 

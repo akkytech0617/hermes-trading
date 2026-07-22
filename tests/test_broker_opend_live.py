@@ -34,6 +34,7 @@ def open_d_minimal(tmp_path: Path) -> OpenDBroker:
                 "opend_scripts_dir": str(fake_scripts_dir),
                 "opend_host": "127.0.0.1",
                 "opend_port": 11111,
+                "market": "US",
                 "marketish_slip": 0.005,
             },
             "python_path": "/bin/python3",
@@ -45,10 +46,11 @@ def open_d_minimal(tmp_path: Path) -> OpenDBroker:
 @pytest.mark.live
 class TestOpenDLive:
     def test_config_resolution_uses_overrides(self, open_d_minimal: OpenDBroker):
-        """config に指定した opend_host / opend_port / slip が反映される。"""
+        """config に指定した opend_host / opend_port / slip / market が反映される。"""
         assert open_d_minimal.opend_host == "127.0.0.1"
         assert open_d_minimal.opend_port == 11111
         assert open_d_minimal.slip == pytest.approx(0.005)
+        assert open_d_minimal.market == "US"
 
     def test_open_d_is_protocol_compliant(self, open_d_minimal: OpenDBroker):
         """OpenDBroker は BrokerPort の全メソッドを持つ。"""
@@ -58,7 +60,11 @@ class TestOpenDLive:
     def test_fake_quote_script_invocation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """模擬 ``get_snapshot.py`` を仕込んで、OpenDBroker.quotes が Quote を組み立てる。"""
+        """模擬 ``get_snapshot.py`` を仕込んで、OpenDBroker.quotes が Quote を組み立てる。
+
+        get_snapshot.py は positional args で銘柄コードを受け取り、
+        ``{"data": [{"code": "US.XXX", "last_price": N}]}`` 形式で返す。
+        """
         script_dir = tmp_path / "scripts"
         script_dir.mkdir()
         (script_dir / "quote").mkdir()
@@ -67,20 +73,20 @@ class TestOpenDLive:
             "#!/usr/bin/env python3\n"
             "import json, sys\n"
             "data = {\n"
-            "    'US.AAPL': {'code': 'US.AAPL', 'last': 150.0},\n"
-            "    'US.MSFT': {'code': 'US.MSFT', 'last': 280.0},\n"
+            "    'data': [\n"
+            "        {'code': 'US.AAPL', 'last_price': 150.0},\n"
+            "        {'code': 'US.MSFT', 'last_price': 280.0},\n"
+            "    ]\n"
             "}\n"
             "sys.stdout.write(json.dumps(data))\n"
         )
-        monkeypatch.setenv("OPEND_SCRIPTS_DIR", str(script_dir))
-        # config reload が必要なため cli_support を直接書き換える
         from trade_core.broker import cli_support
 
         monkeypatch.setattr(cli_support, "OPEND_SCRIPTS_DIR", script_dir)
 
         broker = OpenDBroker(
             config={
-                "broker": {"opend_scripts_dir": str(script_dir)},
+                "broker": {"opend_scripts_dir": str(script_dir), "market": "US"},
                 "python_path": "/bin/python3",
             }
         )
@@ -102,8 +108,8 @@ class TestOpenDLive:
         snapshot = root / "quote" / "get_snapshot.py"
         snapshot.write_text(
             "import json, sys\n"
-            "sys.stdout.write(json.dumps({'US.AAPL': "
-            "{'code': 'US.AAPL', 'last': 100.0}}))\n"
+            "sys.stdout.write(json.dumps({'data': ["
+            "{'code': 'US.AAPL', 'last_price': 100.0}]}))\n"
         )
 
         place = root / "trade" / "place_order.py"
@@ -119,7 +125,7 @@ class TestOpenDLive:
 
         broker = OpenDBroker(
             config={
-                "broker": {"opend_scripts_dir": str(root)},
+                "broker": {"opend_scripts_dir": str(root), "market": "US"},
                 "python_path": "/bin/python3",
             }
         )
