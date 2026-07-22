@@ -398,6 +398,170 @@ def _cmd_measure_run(args: argparse.Namespace) -> int:
         conn.close()
 
 
+# ── improve propose / apply / rollback サブコマンド ─────────────────────
+
+
+def _cmd_improve_propose(args: argparse.Namespace) -> int:
+    """improve ジョブ: performance_snapshot とactive policy を見て simple rule で
+    ImprovementProposal を保存する。
+
+    proposal payload は --proposal-file から読み込む（省略時は ``{"action":
+    "no_change"}`` で no_change 提案のみを作成する）。
+    """
+    from trade_core.config import load_config
+    from trade_core.improve.contract import propose_improvement
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.notify.notifier import NotifyEvent, safe_send, default_notifier
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        run_id = f"improve-propose-{trade_date}"
+        job_run_id = repo.start_job_run("improve", run_id)
+        changes: dict[str, Any] | None = None
+        if args.proposal_file:
+            try:
+                changes = _load_payload(args.proposal_file)
+            except (json.JSONDecodeError, OSError) as e:
+                repo.finish_job_run(
+                    job_run_id, "failed", json.dumps({"error": str(e)})
+                )
+                print(json.dumps({"error": str(e)}), file=sys.stderr)
+                return 1
+        try:
+            proposal = propose_improvement(
+                repo,
+                trade_date=trade_date,
+                changes=changes,
+                analysis=(
+                    "WP7 auto: capital_share_bump" if changes else "WP7 auto: no_change"
+                ),
+            )
+            if proposal is None:
+                repo.finish_job_run(job_run_id, "success")
+                print(json.dumps({"proposal": None}, indent=2))
+                return 0
+
+            repo.finish_job_run(job_run_id, "success")
+            # consecutive_no_change 5 で notify
+            count = repo.get_consecutive_no_change()
+            notifier = default_notifier()
+            if proposal.change_class == "safe" and count >= 5:
+                safe_send(
+                    notifier,
+                    NotifyEvent(
+                        kind="no_change_5x",
+                        severity="warning",
+                        payload={"consecutive_no_change": count},
+                    ),
+                )
+                # 通知を出したあとリセット
+                repo.reset_consecutive_no_change()
+
+            print(
+                json.dumps(
+                    {
+                        "proposal_id": proposal.improvement_id,
+                        "change_class": proposal.change_class,
+                        "trade_date": proposal.trade_date,
+                        "summary": proposal.summary,
+                        "before": proposal.before,
+                        "after": proposal.after,
+                        "job_run_id": job_run_id,
+                    },
+                    indent=2,
+                    default=str,
+                )
+            )
+            return 0
+        except Exception as e:
+            repo.finish_job_run(
+                job_run_id, "failed", json.dumps({"error": str(e)})
+            )
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+
+
+def _cmd_improve_apply(args: argparse.Namespace) -> int:
+    """safe improvement 提案を原子的に適用する。dangerous は exit 2、no-op 系は 1。"""
+    from trade_core.config import load_config
+    from trade_core.improve.contract import apply_improvement
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        try:
+            outcome = apply_improvement(repo, int(args.proposal_id))
+        except ValueError as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "proposal_id": outcome.improvement_id,
+                    "change_class": outcome.change_class,
+                    "status": outcome.status,
+                    "notes": outcome.notes,
+                },
+                indent=2,
+                default=str,
+            )
+        )
+        if outcome.status == "skipped_non_safe":
+            return 2
+        if outcome.status != "applied":
+            return 1
+        return 0
+    finally:
+        conn.close()
+
+
+def _cmd_improve_rollback(args: argparse.Namespace) -> int:
+    """safe improvement を before_json の状態へロールバックする。"""
+    from trade_core.config import load_config
+    from trade_core.improve.contract import rollback_improvement
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        try:
+            outcome = rollback_improvement(repo, int(args.improvement_id))
+        except ValueError as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+        print(
+            json.dumps(
+                {
+                    "improvement_id": outcome.improvement_id,
+                    "change_class": outcome.change_class,
+                    "status": outcome.status,
+                    "notes": outcome.notes,
+                },
+                indent=2,
+                default=str,
+            )
+        )
+        if outcome.status != "rolled_back":
+            return 1
+        return 0
+    finally:
+        conn.close()
+
+
 # ── パーサー構築 ──────────────────────────────────────────────────────
 
 
@@ -496,6 +660,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="Trade date (YYYY-MM-DD) or AUTO (default)",
     )
     sub_measure_run.set_defaults(func=_cmd_measure_run)
+
+    # improve サブコマンド群（WP7）
+    sub_improve = sub.add_parser("improve", help="Improve job (propose safe change)")
+    sub_improve_sub = sub_improve.add_subparsers(dest="improve_command")
+    sub_improve_propose = sub_improve_sub.add_parser(
+        "propose", help="Propose an improvement proposal"
+    )
+    sub_improve_propose.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_improve_propose.add_argument(
+        "--proposal-file",
+        default=None,
+        help="JSON proposal file path, or - for stdin (default: no_change)",
+    )
+    sub_improve_propose.set_defaults(func=_cmd_improve_propose)
+
+    sub_improve_apply = sub_improve_sub.add_parser(
+        "apply", help="Apply a safe improvement (atomic, exits 2 if dangerous)"
+    )
+    sub_improve_apply.add_argument(
+        "--proposal-id",
+        required=True,
+        type=int,
+        help="improvements.id of the proposal to apply",
+    )
+    sub_improve_apply.set_defaults(func=_cmd_improve_apply)
+
+    sub_improve_rollback = sub_improve_sub.add_parser(
+        "rollback", help="Roll back an applied safe improvement"
+    )
+    sub_improve_rollback.add_argument(
+        "--improvement-id",
+        required=True,
+        type=int,
+        help="improvements.id of the applied improvement to roll back",
+    )
+    sub_improve_rollback.set_defaults(func=_cmd_improve_rollback)
 
     return parser
 

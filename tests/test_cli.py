@@ -382,3 +382,181 @@ def test_intents_write_buy_no_snapshot_fail_open(tmp_db, tmp_path, capsys):
         assert row["qty"] == 1000  # 元の数量のまま
     finally:
         conn.close()
+
+
+# ── WP7: measure / improve CLI ──────────────────────────────
+
+
+def test_measure_run_emits_perf_snapshot(tmp_db, capsys, tmp_path):
+    """measure run: trades を 1 件作って measure run を実行 → performance_snapshots
+    に 1 行が作られ measure_ok が更新される。"""
+    repo, conn = _open_repo(tmp_db)
+    try:
+        repo.upsert_policy("p1", 1, "active", capital_share=1.0)
+        repo.insert_intent(
+            intent_id="b",
+            trade_date=TRADE_DATE,
+            symbol="US.AAA",
+            side="BUY",
+            qty=10,
+            priority=3,
+            order_style="LIMIT",
+            limit_price=100.0,
+            reason_code="x",
+            policy_id="p1",
+            policy_version=1,
+        )
+        repo.update_intent_status("b", "submitted")
+        bo = repo.insert_order("b", "b-ord", "US.AAA", "BUY", 10, 100.0)
+        repo.record_fill(bo, 10, 100.0)
+        repo.insert_intent(
+            intent_id="s",
+            trade_date=TRADE_DATE,
+            symbol="US.AAA",
+            side="SELL",
+            qty=10,
+            priority=2,
+            order_style="MARKETISH",
+            limit_price=None,
+            reason_code="exit",
+            policy_id="p1",
+            policy_version=1,
+        )
+        repo.update_intent_status("s", "submitted")
+        so = repo.insert_order("s", "s-ord", "US.AAA", "SELL", 10, 110.0)
+        repo.record_fill(so, 10, 110.0)
+    finally:
+        conn.close()
+
+    rc = main(["measure", "run", "--trade-date", TRADE_DATE])
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["trade_date"] == TRADE_DATE
+    assert data["snapshots"] == 1
+    assert data["act_ok"] is True
+
+
+def test_improve_propose_no_change(tmp_db, capsys):
+    """improve propose（--proposal-file なし）は no_change 提案を作成し
+    improvements 行 + 1 で終わる。"""
+    rc = main(["improve", "propose", "--trade-date", TRADE_DATE])
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["change_class"] == "safe"
+    assert "no_change" in data["summary"]
+    assert data["proposal_id"] >= 1
+
+
+def test_improve_propose_safe_and_apply(tmp_db, tmp_path, capsys):
+    """improve propose --proposal-file で safe 提案 → apply で新 version が active。"""
+    repo, conn = _open_repo(tmp_db)
+    try:
+        repo.upsert_policy("p1", 1, "active", capital_share=0.05)
+    finally:
+        conn.close()
+
+    proposal = {
+        "action": "capital_share_bump",
+        "policy_id": "p1",
+        "new_capital_share": 0.06,
+        "new_hypothesis": "test bump",
+        "delta": 0.01,
+    }
+    f = tmp_path / "proposal.json"
+    f.write_text(json.dumps(proposal))
+    rc = main(["improve", "propose", "--trade-date", TRADE_DATE,
+               "--proposal-file", str(f)])
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["change_class"] == "safe"
+    pid = data["proposal_id"]
+
+    rc = main(["improve", "apply", "--proposal-id", str(pid)])
+    assert rc == 0
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert out["status"] == "applied"
+
+    repo, conn = _open_repo(tmp_db)
+    try:
+        rows = list(repo.conn.execute(
+            "SELECT version, status, capital_share FROM policies "
+            "WHERE policy_id='p1' ORDER BY version"
+        ).fetchall())
+        assert len(rows) == 2
+        assert rows[0]["version"] == 1
+        assert rows[0]["status"] == "superseded"
+        assert rows[1]["version"] == 2
+        assert rows[1]["status"] == "active"
+    finally:
+        conn.close()
+
+
+def test_improve_apply_dangerous_returns_2(tmp_db, tmp_path, capsys):
+    """improve apply が dangerous を返す → exit 2。"""
+    repo, conn = _open_repo(tmp_db)
+    try:
+        repo.upsert_policy("p1", 1, "active", capital_share=0.05)
+        # 直接 proposals に dangerous を挿入
+        info = repo.get_active_policy_version("p1")
+        cur_ver = info[0]
+        bid = repo.insert_safe_improvement_proposal(
+            analysis="retire",
+            before_json={"policy_id": "p1", "version": cur_ver,
+                         "capital_share": 0.05},
+            after_json={"policy_id": "p1", "version": cur_ver + 1,
+                        "status": "paused"},
+            change_class="dangerous",
+            trade_date=TRADE_DATE,
+        )
+    finally:
+        conn.close()
+
+    rc = main(["improve", "apply", "--proposal-id", str(bid)])
+    assert rc == 2
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+    assert out["status"] == "skipped_non_safe"
+
+
+def test_improve_rollback_restores_old_policy(tmp_db, tmp_path, capsys):
+    """applied 状態の safe を rollback → 旧 version が active、新 version が
+    superseded。"""
+    repo, conn = _open_repo(tmp_db)
+    try:
+        repo.upsert_policy("p1", 1, "active", capital_share=0.05)
+    finally:
+        conn.close()
+
+    proposal = {
+        "action": "capital_share_bump",
+        "policy_id": "p1",
+        "new_capital_share": 0.06,
+        "delta": 0.01,
+    }
+    f = tmp_path / "proposal.json"
+    f.write_text(json.dumps(proposal))
+    main(["improve", "propose", "--trade-date", TRADE_DATE,
+          "--proposal-file", str(f)])
+    pid = json.loads(capsys.readouterr().out)["proposal_id"]
+    main(["improve", "apply", "--proposal-id", str(pid)])
+    capsys.readouterr()
+
+    rc = main(["improve", "rollback", "--improvement-id", str(pid)])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "rolled_back"
+
+    repo, conn = _open_repo(tmp_db)
+    try:
+        rows = list(repo.conn.execute(
+            "SELECT version, status FROM policies WHERE policy_id='p1' "
+            "ORDER BY version"
+        ).fetchall())
+        assert rows[0]["status"] == "active"
+        assert rows[1]["status"] == "superseded"
+    finally:
+        conn.close()

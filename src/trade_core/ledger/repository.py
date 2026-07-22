@@ -14,6 +14,16 @@ from trade_core.domain.intent import P3_BUY, IntentStatus, OrderStyle, Side
 from trade_core.domain.symbols import normalize_symbol
 from trade_core.ledger.db import get_connection
 
+# apply_safe_improvement / rollback_improvement が返す status を型として公開する
+ApplyImproveStatus = str
+APPLY_APPLIED = "applied"
+APPLY_SKIPPED_NON_SAFE = "skipped_non_safe"
+APPLY_SKIPPED_NOT_PENDING = "skipped_not_pending"
+APPLY_SKIPPED_NOT_APPLIED = "skipped_not_applied"
+APPLY_SKIPPED_NO_TARGET = "skipped_no_target"
+APPLY_NOOP = "noop"
+APPLY_ROLLED_BACK = "rolled_back"
+
 # ── インテント状態ステートマシン（ドメイン定数を唯一の情報源として使用） ────
 
 _TERMINAL_STATUSES = frozenset(
@@ -1618,14 +1628,12 @@ class LedgerRepository:
     # ── consecutive_no_change 追跡 ──────────────────────────────────
 
     def bump_consecutive_no_change(self) -> int:
-        """runtime_state['consecutive_no_change'] を +1 して新しい値を返す。"""
-        cur_row = self.get_runtime_state("consecutive_no_change")
-        cur = 0
-        if cur_row:
-            try:
-                cur = int(cur_row.strip())
-            except ValueError:
-                cur = 0
+        """runtime_state['consecutive_no_change'] を +1 して新しい値を返す。
+
+        内部表現は JSON ``{"count": N}`` で保存し、読み出し側は
+        :meth:`get_consecutive_no_change` を使う。
+        """
+        cur = self.get_consecutive_no_change()
         new_val = cur + 1
         self.set_runtime_state(
             "consecutive_no_change",
