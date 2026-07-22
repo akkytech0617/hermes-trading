@@ -562,3 +562,47 @@ def test_improve_rollback_restores_old_policy(tmp_db, tmp_path, capsys):
         assert rows[1]["status"] == "superseded"
     finally:
         conn.close()
+
+
+# ── reconcile check テスト (WP8) ──────────────────────────────────────
+
+
+def test_reconcile_check_no_drift(tmp_db, monkeypatch, capsys):
+    """reconcile check: Broker/Ledger が一致 → drift_count=0。"""
+    from trade_core.broker.fake import FakeBroker
+
+    fake = FakeBroker(initial_cash=100000.0)
+
+    import trade_core.broker as broker_module
+
+    monkeypatch.setattr(broker_module, "make_opend_broker", lambda cfg: fake)
+
+    rc = main(["reconcile", "check"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["drift_count"] == 0
+    assert data["drift_symbols"] == []
+    assert data["ledger_positions"] == []
+    assert data["broker_positions"] == []
+
+
+def test_reconcile_check_detects_drift(tmp_db, monkeypatch, capsys):
+    """reconcile check: Broker にポジションがあり Ledger にない → drift 検出。"""
+    from trade_core.broker.fake import FakeBroker
+
+    fake = FakeBroker(
+        initial_cash=100000.0,
+        initial_positions={"US.AAPL": (10, 150.0)},
+    )
+
+    import trade_core.broker as broker_module
+
+    monkeypatch.setattr(broker_module, "make_opend_broker", lambda cfg: fake)
+
+    rc = main(["reconcile", "check"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["drift_count"] == 1
+    assert "US.AAPL" in data["drift_symbols"]

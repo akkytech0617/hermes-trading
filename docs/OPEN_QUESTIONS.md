@@ -29,9 +29,11 @@ Record design conflicts discovered during implementation without silently overri
 - 対応方針（要決定）: WP8 の前提チェックとして
   「起動時 reconcile（ブローカー positions → Ledger 取込 or 差分 anomaly）」と
   旧ポジションの手動クリーン手順を RUNBOOK に定義する。
-- ステータス: **CLOSED**（承認済み計画 WP5/WP8 で解決）
-  reconcile 差異は記録し、未解決銘柄の新規 BUY を禁止する。
-  差異を推測で自動補完しない。WP8 で Broker/Ledger 差異を review 済み手順で解消する。
+- ステータス: **CLOSED**（WP8 で解決）
+  WP8 で `trade-core reconcile check` CLI を追加。Runtime 起動前に
+  broker positions と ledger positions を比較し、差異を drift として記録。
+  drift がある銘柄の新規 BUY は reconcile gate でブロックされる。
+  差異を推測で自動補完しない。初期クリーン手順は RUNBOOK に記載。
   DATA_CONTRACT の Reconcile Drift Contract 参照。
 
 ## OQ-3: 禁止銘柄の判定元と保守責任
@@ -83,9 +85,13 @@ Record design conflicts discovered during implementation without silently overri
   一方、trade_date契約まで任意設定にすると日次データの意味が変わる。
 - 要決定: セッション時刻を運用設定にするか、データ契約として固定し、
   監視スケジュールだけを別設定にするか。
-- ステータス: **CLOSED**（承認済み計画 WP8 で解決）
-  セッション時刻（trade_date 契約）はデータ契約として固定し、
-  監視スケジュールだけを cron 設定に分離する。WP8 で cron と config の責務分離を確定する。
+- ステータス: **CLOSED**（WP8 で解決）
+  セッション時刻（trade_date 契約）は `timebase.py` のデータ契約として固定。
+  監視スケジュールは `jobs/crontab.txt` に分離。
+  `runtime-start.sh` / `runtime-stop.sh` が PID ファイルで Runtime の
+  ライフサイクルを管理し、cron がスケジュール通りに起動・停止する。
+  config には `broker.market: US` のみ追加し、スケジュール時刻は
+  cron 側で管理する（trade_date 契約への影響なし）。
 
 ## OQ-7: DB接続と管理操作の責務境界
 

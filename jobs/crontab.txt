@@ -1,0 +1,45 @@
+# trade-core cron schedule (JST)
+#
+# OQ-6 解決: セッション時刻 (21:00-06:00) は timebase.py のデータ契約として固定。
+# 監視スケジュールは本ファイルに分離。設置方法:
+#
+#   crontab ~/.hermes/scripts/trade-core/jobs/crontab.txt
+#
+# 環境変数 (crontab 内で定義):
+#   TRADE_CORE_PYTHON  - trade-core 実行用 Python (既定: hermes venv)
+#   TRADE_CORE_DB_PATH - Ledger SQLite パス (既定: .state/ledger.sqlite3)
+#   TRADE_CORE_NOTIFY_FILE - 通知 JSONL パス (既定: .state/notify.jsonl)
+#   OPEND_SCRIPTS_DIR  - OpenD スクリプトパス (既定: legacy path)
+
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+HOME=/home/opc
+
+TRADE_CORE_PYTHON=/home/opc/.hermes/hermes-agent/venv/bin/python3
+TRADE_CORE_DB_PATH=/home/opc/.hermes/scripts/trade-core/.state/ledger.sqlite3
+TRADE_CORE_NOTIFY_FILE=/home/opc/.hermes/scripts/trade-core/.state/notify.jsonl
+
+# ── OpenD lifecycle ────────────────────────────────────────────────────
+# 月-金 (US 営業日のみ cron が実行される。祝日 Runtime は session_closed で idle)
+# OpenD 起動 (セッション開始 5 分前)
+50 20 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/opend-start.sh >> /home/opc/.hermes/scripts/trade-core/.state/opend.log 2>&1
+
+# OpenD 停止 (セッション終了 10 分後)
+10 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/opend-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/opend.log 2>&1
+
+# ── Runtime lifecycle ──────────────────────────────────────────────────
+# Runtime 起動 (セッション開始 5 分前、OpenD 起動 5 分後)
+55 20 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/runtime-start.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
+
+# Runtime 停止 (graceful SIGTERM、セッション終了 5 分後)
+05 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/runtime-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
+
+# ── Hermes job schedule (目安) ─────────────────────────────────────────
+# Hermes Agent で別途スケジュール登録する。時刻は目安。
+#
+# 21:05  Research job  → jobs/research_prompt.md に従い Hermes が実行
+# 21:15  Policy job    → jobs/policy_prompt.md に従い Hermes が実行
+# 05:30  Measure job   → jobs/measure_prompt.md に従い Hermes が実行
+# 05:40  Improve job   → jobs/improve_prompt.md に従い Hermes が実行
+#
+# 各 job は trade-core CLI 経由で Ledger のみ読み書きする (OpenD 不使用)。

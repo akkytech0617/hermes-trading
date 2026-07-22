@@ -118,6 +118,57 @@ def _cmd_runtime_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reconcile_check(args: argparse.Namespace) -> int:
+    """Broker positions と Ledger positions を比較し、差異を JSON で出力する。
+
+    Runtime を起動せずに pre-flight check ができる。
+    差異がない場合は exit 0、差異がある場合は exit 0 で drift 情報を返す
+    （Runtime が起動すると reconcile gate が BUY をブロックする）。
+    """
+    from trade_core.broker import make_opend_broker
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.runtime.reconcile import reconcile_positions
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        broker = make_opend_broker(cfg)
+        try:
+            broker_positions = broker.positions()
+        except Exception as e:
+            print(
+                json.dumps({"error": f"broker.positions() failed: {e}"}),
+                file=sys.stderr,
+            )
+            return 1
+
+        drift_symbols = reconcile_positions(repo, broker_positions)
+        ledger_positions = [
+            {
+                "symbol": str(row["symbol"]),
+                "qty": int(row["qty"]),
+                "avg_cost": float(row["avg_cost"]),
+            }
+            for row in repo.get_open_positions()
+        ]
+        result = {
+            "ledger_positions": ledger_positions,
+            "broker_positions": [
+                {"symbol": p.symbol, "qty": p.qty, "avg_cost": p.avg_cost}
+                for p in broker_positions
+            ],
+            "drift_symbols": sorted(drift_symbols),
+            "drift_count": len(drift_symbols),
+        }
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
+
+
 # ── 共通ヘルパー ───────────────────────────────────────────────────────
 
 
@@ -581,6 +632,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the resident AI-free execution loop",
     )
     sub_runtime_run.set_defaults(func=_cmd_runtime_run)
+
+    # reconcile サブコマンド群 (WP8)
+    sub_reconcile = sub.add_parser(
+        "reconcile", help="Broker/Ledger position reconciliation"
+    )
+    sub_reconcile_sub = sub_reconcile.add_subparsers(dest="reconcile_command")
+    sub_reconcile_check = sub_reconcile_sub.add_parser(
+        "check", help="Compare broker positions vs ledger positions (pre-flight check)"
+    )
+    sub_reconcile_check.set_defaults(func=_cmd_reconcile_check)
 
     # context サブコマンド群
     sub_context = sub.add_parser("context", help="Context retrieval for job prompts")
