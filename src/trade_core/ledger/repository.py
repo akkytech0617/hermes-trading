@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
@@ -668,7 +669,8 @@ class LedgerRepository:
             raise ValueError(f"Order not found: {order_id}")
 
         intent = self._conn.execute(
-            "SELECT intent_id, symbol, side, qty, policy_id, policy_version, status "
+            "SELECT intent_id, symbol, side, qty, policy_id, policy_version, status, "
+            "trade_date, reason_code "
             "FROM intents WHERE intent_id = ?",
             (order["intent_id"],),
         ).fetchone()
@@ -743,6 +745,25 @@ class LedgerRepository:
                 result_status = IntentStatus.FILLED
             else:
                 result_status = IntentStatus.SUBMITTED
+
+            # 5. SELL でポジションが closed に遷移した瞬間、trades 行を作る
+            if (
+                result_status == IntentStatus.FILLED
+                and intent["side"] == Side.SELL
+            ):
+                pos_row = self._conn.execute(
+                    "SELECT qty, status FROM positions WHERE symbol=?",
+                    (intent["symbol"],),
+                ).fetchone()
+                if pos_row is not None and pos_row["status"] == "closed":
+                    self._record_trade_on_sell_close_tx(
+                        close_intent_id=str(intent["intent_id"]),
+                        close_symbol=str(intent["symbol"]),
+                        close_policy_id=intent["policy_id"],
+                        close_policy_version=intent["policy_version"],
+                        close_trade_date=str(intent["trade_date"]),
+                        exit_reason=str(intent["reason_code"] or ""),
+                    )
 
             self._conn.execute("COMMIT")
             return result_status
@@ -821,6 +842,148 @@ class LedgerRepository:
                 )
         else:
             raise ValueError(f"Unknown side: {side}")
+
+    def _record_trade_on_sell_close_tx(
+        self,
+        close_intent_id: str,
+        close_symbol: str,
+        close_policy_id: str | None,
+        close_policy_version: int | None,
+        close_trade_date: str,
+        exit_reason: str,
+    ) -> int | None:
+        """record_fill のトランザクション内から呼ばれる内部メソッド。
+
+        SELL intent が完全約定し、positions が closed へ遷移した瞬間に
+        trades 行を作成する。起点 BUY intent は同 symbol かつ policy
+        帰属が一致する最も古い status='filled' の BUY とする。見つから
+        ない場合は market_flag を残し None を返す（trade は作らない）。
+        """
+        if close_policy_id is None:
+            buy_row = self._conn.execute(
+                """SELECT intent_id, qty, limit_price, ts, trade_date
+                   FROM intents
+                   WHERE symbol=? AND side='BUY' AND status='filled'
+                         AND policy_id IS NULL
+                   ORDER BY ts ASC LIMIT 1""",
+                (close_symbol,),
+            ).fetchone()
+        else:
+            buy_row = self._conn.execute(
+                """SELECT intent_id, qty, limit_price, ts, trade_date
+                   FROM intents
+                   WHERE symbol=? AND side='BUY' AND status='filled'
+                         AND policy_id=? AND policy_version=?
+                   ORDER BY ts ASC LIMIT 1""",
+                (close_symbol, close_policy_id, close_policy_version),
+            ).fetchone()
+        if buy_row is None:
+            self._conn.execute(
+                """INSERT INTO market_flags (kind, severity, symbol, payload_json)
+                   VALUES (?, ?, ?, ?)""",
+                (
+                    "trade_origin_missing",
+                    "warning",
+                    close_symbol,
+                    json.dumps(
+                        {
+                            "close_intent_id": close_intent_id,
+                            "policy_id": close_policy_id,
+                            "policy_version": close_policy_version,
+                        },
+                        sort_keys=True,
+                    ),
+                ),
+            )
+            return None
+
+        # 起点 BUY intent の加重平均 entry price を fills から算出する
+        avg_row = self._conn.execute(
+            """SELECT COALESCE(SUM(f.qty * f.px) / NULLIF(SUM(f.qty), 0), 0) AS avg_px,
+                      COALESCE(SUM(f.qty), 0) AS filled_qty
+               FROM fills f
+               JOIN orders o ON o.id = f.order_id
+               WHERE o.intent_id=? AND o.side='BUY'""",
+            (buy_row["intent_id"],),
+        ).fetchone()
+        if avg_row is None or avg_row["filled_qty"] == 0:
+            self._conn.execute(
+                """INSERT INTO market_flags (kind, severity, symbol, payload_json)
+                   VALUES (?, ?, ?, ?)""",
+                (
+                    "trade_origin_no_fills",
+                    "warning",
+                    close_symbol,
+                    json.dumps(
+                        {
+                            "open_intent_id": buy_row["intent_id"],
+                            "close_intent_id": close_intent_id,
+                        },
+                        sort_keys=True,
+                    ),
+                ),
+            )
+            return None
+        entry_px = float(avg_row["avg_px"])
+
+        # クローズ側 fills の加重平均 exit price と実 qty
+        close_row = self._conn.execute(
+            """SELECT COALESCE(SUM(f.qty * f.px) / NULLIF(SUM(f.qty), 0), 0) AS avg_px,
+                      COALESCE(SUM(f.qty), 0) AS filled_qty
+               FROM fills f
+               JOIN orders o ON o.id = f.order_id
+               WHERE o.intent_id=? AND o.side='SELL'""",
+            (close_intent_id,),
+        ).fetchone()
+        if close_row is None or close_row["filled_qty"] == 0:
+            return None
+        exit_px = float(close_row["avg_px"])
+        qty = int(close_row["filled_qty"])
+
+        pnl_abs = (exit_px - entry_px) * qty
+        pnl_pct = (
+            (exit_px - entry_px) / entry_px * 100.0 if entry_px > 0 else 0.0
+        )
+
+        pos_row = self._conn.execute(
+            "SELECT opened_at FROM positions WHERE symbol=?",
+            (close_symbol,),
+        ).fetchone()
+        opened_at_iso = pos_row["opened_at"] if pos_row else buy_row["ts"]
+        # '+09:00' オフセットの JST ISO を epoch 秒に直すため 9h シフト。
+        hold_row = self._conn.execute(
+            """SELECT CAST(strftime('%s','now') AS INTEGER) -
+                      CAST(strftime('%s', ?, '-9 hours') AS INTEGER) AS holding_seconds""",
+            (str(opened_at_iso),),
+        ).fetchone()
+        holding_seconds = (
+            max(0, int(hold_row["holding_seconds"])) if hold_row else 0
+        )
+
+        cur = self._conn.execute(
+            """INSERT INTO trades
+                  (intent_id_open, intent_id_close, symbol, qty, entry_px, exit_px,
+                   pnl_abs, pnl_pct, holding_seconds, exit_reason,
+                   policy_id, policy_version, trade_date_open, trade_date_close)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(buy_row["intent_id"]),
+                close_intent_id,
+                close_symbol,
+                qty,
+                entry_px,
+                exit_px,
+                pnl_abs,
+                pnl_pct,
+                holding_seconds,
+                exit_reason,
+                close_policy_id,
+                close_policy_version,
+                str(buy_row["trade_date"]),
+                close_trade_date,
+            ),
+        )
+        return int(cur.lastrowid)  # type: ignore[return-value]
 
     # ── 建玉 ────────────────────────────────────────────────────────────
 
@@ -991,3 +1154,534 @@ class LedgerRepository:
         if row is None:
             return None
         return int(row["version"]), float(row["capital_share"])
+
+    # ── WP7: trades / performance_snapshots / loop_runs / improvements ──
+
+    def list_trades(
+        self,
+        trade_date: str | None = None,
+        policy_id: str | None = None,
+        symbol: str | None = None,
+    ) -> list[sqlite3.Row]:
+        """trades を trade_date_close 降順で返す。フィルタは任意。"""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if trade_date is not None:
+            clauses.append("trade_date_close=?")
+            params.append(trade_date)
+        if policy_id is not None:
+            clauses.append("policy_id=?")
+            params.append(policy_id)
+        if symbol is not None:
+            clauses.append("symbol=?")
+            params.append(symbol)
+        sql = (
+            "SELECT * FROM trades"
+            + ((" WHERE " + " AND ".join(clauses)) if clauses else "")
+            + " ORDER BY closed_at DESC, id DESC"
+        )
+        return self._conn.execute(sql, params).fetchall()
+
+    def get_recent_trades(self, n: int = 20) -> list[sqlite3.Row]:
+        return self._conn.execute(
+            "SELECT * FROM trades ORDER BY closed_at DESC, id DESC LIMIT ?",
+            (int(n),),
+        ).fetchall()
+
+    def compute_performance_for_day(
+        self,
+        trade_date: str,
+    ) -> list[sqlite3.Row]:
+        """指定 trade_date_close の trades を (policy_id, policy_version) で集計し、
+        performance_snapshots へ UPSERT する。"""
+        rows = self._conn.execute(
+            """SELECT policy_id, policy_version,
+                      SUM(pnl_abs) AS realized_pnl,
+                      COUNT(*) AS trade_count,
+                      SUM(CASE WHEN pnl_abs > 0 THEN 1 ELSE 0 END) AS win_count,
+                      SUM(CASE WHEN pnl_abs <= 0 THEN 1 ELSE 0 END) AS loss_count,
+                      AVG(pnl_pct) AS avg_pct
+               FROM trades
+               WHERE trade_date_close=?
+               GROUP BY policy_id, policy_version""",
+            (trade_date,),
+        ).fetchall()
+        for r in rows:
+            trade_count = int(r["trade_count"] or 0)
+            win_count = int(r["win_count"] or 0)
+            loss_count = int(r["loss_count"] or 0)
+            win_rate = (win_count / trade_count * 100.0) if trade_count > 0 else 0.0
+            self.upsert_performance_snapshot(
+                trade_date=trade_date,
+                policy_id=r["policy_id"],
+                policy_version=(
+                    int(r["policy_version"]) if r["policy_version"] is not None else None
+                ),
+                realized_pnl=float(r["realized_pnl"] or 0.0),
+                trade_count=trade_count,
+                win_count=win_count,
+                loss_count=loss_count,
+                win_rate=win_rate,
+                notes=f"computed from {trade_count} trades",
+            )
+        return self.list_performance_snapshots(trade_date=trade_date)
+
+    def upsert_performance_snapshot(
+        self,
+        trade_date: str,
+        policy_id: str | None,
+        policy_version: int | None,
+        realized_pnl: float,
+        trade_count: int,
+        win_count: int,
+        loss_count: int,
+        win_rate: float,
+        notes: str = "",
+    ) -> int:
+        self._conn.execute(
+            """INSERT INTO performance_snapshots
+                  (trade_date, policy_id, policy_version, realized_pnl,
+                   trade_count, win_count, loss_count, win_rate, notes)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(trade_date, policy_id, policy_version) DO UPDATE SET
+                  realized_pnl=excluded.realized_pnl,
+                  trade_count=excluded.trade_count,
+                  win_count=excluded.win_count,
+                  loss_count=excluded.loss_count,
+                  win_rate=excluded.win_rate,
+                  notes=excluded.notes""",
+            (
+                trade_date,
+                policy_id,
+                policy_version,
+                float(realized_pnl),
+                int(trade_count),
+                int(win_count),
+                int(loss_count),
+                float(win_rate),
+                notes,
+            ),
+        )
+        # 直前行の id を取得（簡易 last-insert + フィルタ）
+        row = self._conn.execute(
+            """SELECT id FROM performance_snapshots
+               WHERE trade_date=? AND (policy_id IS ? OR policy_id=?)
+                     AND (policy_version IS ? OR policy_version=?)
+               ORDER BY id DESC LIMIT 1""",
+            (
+                trade_date,
+                policy_id,
+                policy_id,
+                policy_version,
+                policy_version,
+            ),
+        ).fetchone()
+        return int(row["id"]) if row else 0
+
+    def list_performance_snapshots(
+        self,
+        trade_date: str | None = None,
+        policy_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if trade_date is not None:
+            clauses.append("trade_date=?")
+            params.append(trade_date)
+        if policy_id is not None:
+            clauses.append("policy_id=?")
+            params.append(policy_id)
+        sql = (
+            "SELECT * FROM performance_snapshots"
+            + ((" WHERE " + " AND ".join(clauses)) if clauses else "")
+            + " ORDER BY trade_date DESC, policy_id, policy_version"
+        )
+        return self._conn.execute(sql, params).fetchall()
+
+    # ── loop_runs 自動再計算 ──────────────────────────────────────────
+
+    def get_or_create_loop_run(self, trade_date: str) -> int:
+        row = self._conn.execute(
+            "SELECT id FROM loop_runs WHERE trade_date=? ORDER BY id DESC LIMIT 1",
+            (trade_date,),
+        ).fetchone()
+        if row is not None:
+            return int(row["id"])
+        return self.start_loop_run(trade_date)
+
+    def get_loop_run(self, trade_date: str) -> sqlite3.Row | None:
+        return self._conn.execute(
+            "SELECT * FROM loop_runs WHERE trade_date=? ORDER BY id DESC LIMIT 1",
+            (trade_date,),
+        ).fetchone()
+
+    def update_loop_step(
+        self,
+        trade_date: str,
+        step: str,
+        ok: bool,
+        notes: str = "",
+    ) -> int:
+        """loop_runs 行を upsert して step を更新し、completed を再計算する。"""
+        valid_steps = {
+            "research_ok",
+            "decide_ok",
+            "act_ok",
+            "measure_ok",
+            "improve_ok",
+        }
+        if step not in valid_steps:
+            raise ValueError(f"Invalid step '{step}'. Must be one of {valid_steps}")
+        run_id = self.get_or_create_loop_run(trade_date)
+        val = 1 if ok else 0
+        self._conn.execute(
+            f"UPDATE loop_runs SET {step}=? WHERE id=?",
+            (val, run_id),
+        )
+        if notes:
+            self._conn.execute(
+                "UPDATE loop_runs SET notes = notes || ? WHERE id=?",
+                (f"\n{step}: {notes}", run_id),
+            )
+        # completed を 5 step 全部 1 のときだけ 1 に自動再計算
+        row = self._conn.execute(
+            """SELECT research_ok, decide_ok, act_ok, measure_ok, improve_ok
+               FROM loop_runs WHERE id=?""",
+            (run_id,),
+        ).fetchone()
+        all_ok = all(int(row[k] or 0) == 1 for k in valid_steps)
+        self._conn.execute(
+            "UPDATE loop_runs SET completed=? WHERE id=?",
+            (1 if all_ok else 0, run_id),
+        )
+        return run_id
+
+    def compute_act_ok(self, trade_date: str) -> bool:
+        """trade_date 以前で non-terminal (pending/submitted) の Intent が
+        残っていないとき True を返す。"""
+        row = self._conn.execute(
+            """SELECT 1 FROM intents
+               WHERE trade_date <= ?
+                     AND status IN ('pending', 'submitted')
+               LIMIT 1""",
+            (trade_date,),
+        ).fetchone()
+        return row is None
+
+    # ── improvements 拡張 apply/rollback ──────────────────────────────
+
+    def insert_safe_improvement_proposal(
+        self,
+        analysis: str,
+        before_json: dict[str, Any],
+        after_json: dict[str, Any],
+        change_class: str = "safe",
+        trade_date: str = "",
+    ) -> int:
+        """safe/dangerous improvement の提案を improvements テーブルへ保存する。
+
+        before_json / after_json は rollback 用のスナップショット。
+        """
+        return self.insert_improvement_kw(
+            analysis=analysis,
+            changes_json=after_json,
+            before_json=before_json,
+            after_json=after_json,
+            change_class=change_class,
+            apply_status="pending",
+            no_change=0,
+            trade_date=trade_date,
+        )
+
+    def insert_improvement_kw(
+        self,
+        *,
+        analysis: str = "",
+        changes_json: str | dict[str, Any] = "{}",
+        change_class: str = "safe",
+        apply_status: str = "pending",
+        no_change: int = 0,
+        policy_id: str | None = None,
+        before_json: str | dict[str, Any] = "{}",
+        after_json: str | dict[str, Any] = "{}",
+        trade_date: str = "",
+    ) -> int:
+        """insert_improvement の拡張版。before_json / after_json / trade_date を
+        同時に保存する。"""
+        ch = changes_json if isinstance(changes_json, str) else json.dumps(
+            changes_json, sort_keys=True
+        )
+        bj = before_json if isinstance(before_json, str) else json.dumps(
+            before_json, sort_keys=True
+        )
+        aj = after_json if isinstance(after_json, str) else json.dumps(
+            after_json, sort_keys=True
+        )
+        cur = self._conn.execute(
+            """INSERT INTO improvements
+                  (analysis, changes_json, change_class, apply_status,
+                   no_change, before_json, after_json, trade_date)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                analysis,
+                ch,
+                change_class,
+                apply_status,
+                int(no_change),
+                bj,
+                aj,
+                trade_date,
+            ),
+        )
+        return int(cur.lastrowid)  # type: ignore[return-value]
+
+    def insert_no_change_improvement(
+        self,
+        analysis: str,
+        trade_date: str,
+    ) -> int:
+        """no_change=1 の improvements 行を作成し、consecutive_no_change を bump する。
+        戻り値: 新規 conventions id と現在の連続回数 (count) を int で返す。"""
+        improvement_id = self.insert_improvement_kw(
+            analysis=analysis,
+            changes_json={},
+            change_class="safe",
+            apply_status="applied",
+            no_change=1,
+            trade_date=trade_date,
+        )
+        count = self.bump_consecutive_no_change()
+        return improvement_id, count
+
+    def apply_safe_improvement(self, improvement_id: int) -> str:
+        """safe improvement を原子的に適用する。
+
+        Returns
+        -------
+        str
+            ``applied`` / ``skipped_non_safe`` / ``skipped_not_pending`` /
+            ``skipped_no_target`` / ``noop``
+        """
+        row = self._conn.execute(
+            "SELECT * FROM improvements WHERE id=?", (improvement_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Improvement not found: {improvement_id}")
+        if row["change_class"] != "safe":
+            return "skipped_non_safe"
+        if row["apply_status"] != "pending":
+            return "skipped_not_pending"
+
+        before = json.loads(row["before_json"] or "{}")
+        after = json.loads(row["after_json"] or "{}")
+        policy_id = after.get("policy_id") or before.get("policy_id")
+        old_version = before.get("version")
+        new_version = after.get("version")
+        if policy_id is None or new_version is None:
+            return "skipped_no_target"
+
+        if old_version is None or not isinstance(old_version, int):
+            return "skipped_no_target"
+
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            # 旧 version を superseded に
+            self._conn.execute(
+                """UPDATE policies SET status='superseded',
+                      updated_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours')
+                   WHERE policy_id=? AND version=?""",
+                (policy_id, int(old_version)),
+            )
+            # 新 version を active で UPSERT
+            self._conn.execute(
+                """INSERT INTO policies
+                      (policy_id, version, status, hypothesis,
+                       params_json, capital_share, parent_version)
+                   VALUES (?, ?, 'active', ?, ?, ?, ?)
+                   ON CONFLICT(policy_id, version) DO UPDATE SET
+                      status='active',
+                      hypothesis=COALESCE(excluded.hypothesis, policies.hypothesis),
+                      params_json=excluded.params_json,
+                      capital_share=excluded.capital_share,
+                      parent_version=excluded.parent_version,
+                      updated_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours')""",
+                (
+                    policy_id,
+                    int(new_version),
+                    str(after.get("hypothesis", "")),
+                    json.dumps(
+                        after.get("params", {}),
+                        sort_keys=True,
+                    )
+                    if isinstance(after.get("params"), dict)
+                    else str(after.get("params", "{}")),
+                    float(after.get("capital_share", 0.0)),
+                    int(old_version),
+                ),
+            )
+            # 改善行を applied に
+            self._conn.execute(
+                "UPDATE improvements SET apply_status='applied' WHERE id=?",
+                (improvement_id,),
+            )
+            self._conn.execute("COMMIT")
+            return "applied"
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def rollback_improvement(self, improvement_id: int) -> str:
+        """applied 状態の safe improvement を before_json の内容に巻き戻す。"""
+        row = self._conn.execute(
+            "SELECT * FROM improvements WHERE id=?", (improvement_id,)
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Improvement not found: {improvement_id}")
+        if row["apply_status"] != "applied":
+            return "skipped_not_applied"
+        if row["change_class"] != "safe":
+            return "skipped_non_safe"
+
+        before = json.loads(row["before_json"] or "{}")
+        after = json.loads(row["after_json"] or "{}")
+        policy_id = before.get("policy_id") or after.get("policy_id")
+        old_version = before.get("version")
+        new_version = after.get("version")
+        if policy_id is None or old_version is None or new_version is None:
+            return "skipped_no_target"
+        if not isinstance(old_version, int) or not isinstance(new_version, int):
+            return "skipped_no_target"
+
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            # 旧 version を active に復元
+            self._conn.execute(
+                """INSERT INTO policies
+                      (policy_id, version, status, hypothesis,
+                       params_json, capital_share, parent_version)
+                   VALUES (?, ?, 'active', ?, ?, ?, ?)
+                   ON CONFLICT(policy_id, version) DO UPDATE SET
+                      status='active',
+                      hypothesis=COALESCE(excluded.hypothesis, policies.hypothesis),
+                      params_json=excluded.params_json,
+                      capital_share=excluded.capital_share""",
+                (
+                    policy_id,
+                    int(old_version),
+                    str(before.get("hypothesis", "")),
+                    json.dumps(
+                        before.get("params", {}),
+                        sort_keys=True,
+                    )
+                    if isinstance(before.get("params"), dict)
+                    else str(before.get("params", "{}")),
+                    float(before.get("capital_share", 0.0)),
+                    before.get("parent_version"),
+                ),
+            )
+            # 新 version を superseded に戻す
+            self._conn.execute(
+                """UPDATE policies SET status='superseded'
+                   WHERE policy_id=? AND version=?""",
+                (policy_id, int(new_version)),
+            )
+            self._conn.execute(
+                "UPDATE improvements SET apply_status='rolled_back' WHERE id=?",
+                (improvement_id,),
+            )
+            self._conn.execute("COMMIT")
+            return "rolled_back"
+        except Exception:
+            self._conn.execute("ROLLBACK")
+            raise
+
+    def list_improvements(
+        self,
+        trade_date: str | None = None,
+        apply_status: str | None = None,
+    ) -> list[sqlite3.Row]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if trade_date is not None:
+            clauses.append("trade_date=?")
+            params.append(trade_date)
+        if apply_status is not None:
+            clauses.append("apply_status=?")
+            params.append(apply_status)
+        sql = (
+            "SELECT * FROM improvements"
+            + ((" WHERE " + " AND ".join(clauses)) if clauses else "")
+            + " ORDER BY id DESC"
+        )
+        return self._conn.execute(sql, params).fetchall()
+
+    # ── consecutive_no_change 追跡 ──────────────────────────────────
+
+    def bump_consecutive_no_change(self) -> int:
+        """runtime_state['consecutive_no_change'] を +1 して新しい値を返す。"""
+        cur_row = self.get_runtime_state("consecutive_no_change")
+        cur = 0
+        if cur_row:
+            try:
+                cur = int(cur_row.strip())
+            except ValueError:
+                cur = 0
+        new_val = cur + 1
+        self.set_runtime_state(
+            "consecutive_no_change",
+            json.dumps({"count": new_val}, sort_keys=True),
+        )
+        return new_val
+
+    def reset_consecutive_no_change(self) -> int:
+        self.set_runtime_state(
+            "consecutive_no_change",
+            json.dumps({"count": 0}, sort_keys=True),
+        )
+        return 0
+
+    def get_consecutive_no_change(self) -> int:
+        cur = self.get_runtime_state("consecutive_no_change")
+        if not cur:
+            return 0
+        try:
+            return int(json.loads(cur).get("count", 0))
+        except (ValueError, json.JSONDecodeError):
+            return 0
+
+    def get_no_change_count_since(self, date_from: str) -> int:
+        row = self._conn.execute(
+            """SELECT COUNT(*) AS c FROM improvements
+               WHERE no_change=1 AND trade_date >= ?
+                     AND apply_status='applied'""",
+            (date_from,),
+        ).fetchone()
+        return int(row["c"] or 0)
+
+    # ── measure contract 用: change_class 事前判定（symbol レベル） ────
+
+    @staticmethod
+    def classify_improvement_change(changes: dict[str, Any]) -> str:
+        """changes dict から safe / dangerous を判定する簡易ルール。
+
+        markers:
+        - ``{"dangerous": True}`` → dangerous
+        - ``{"action": "retire_policy"}`` → dangerous
+        - ``{"action": "capital_share_bump", "delta": d}`` で |d| > 0.05 → dangerous
+        - それ以外 → safe
+        """
+        if not isinstance(changes, dict):
+            return "safe"
+        if changes.get("dangerous") is True:
+            return "dangerous"
+        action = changes.get("action")
+        if action == "retire_policy":
+            return "dangerous"
+        if action == "capital_share_bump":
+            try:
+                delta = float(changes.get("delta", 0.0))
+            except (TypeError, ValueError):
+                delta = 0.0
+            if abs(delta) > 0.05:
+                return "dangerous"
+        return "safe"

@@ -21,17 +21,65 @@ def _cmd_version() -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    # スタブ: WP5/WP7 で ledger への接続を実装する
-    status = {
-        "version": __version__,
-        "system": "not_initialized",
-        "loops_completed": 0,
-        "pending_intents": 0,
-        "open_positions": 0,
-        "consecutive_no_change": 0,
-    }
-    print(json.dumps(status, indent=2))
-    return 0
+    """trade-core の状態サマリを ledger から組み立てて返す。
+
+    WP5 で Runtime が書き込む last_heartbeat / account_snapshot と、
+    loop_runs / pending_intents / open_positions / trades を統合して返す。
+    """
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+    from trade_core.util.timebase import current_trade_date, now_jst
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        today = current_trade_date(now_jst())
+        run = repo.get_loop_run(today) if today else None
+        open_pos = repo.get_open_positions()
+        pending = repo.list_pending_intents()
+        recent_trades = repo.get_recent_trades(n=5)
+        no_change = repo.get_consecutive_no_change()
+        heartbeat = repo.get_runtime_state("last_heartbeat")
+        account = repo.get_runtime_state("account_snapshot")
+        drifted = repo.get_runtime_state("reconcile_drift_symbols")
+        snapshot = json.loads(account) if account else None
+        heartbeat_obj = json.loads(heartbeat) if heartbeat else None
+        drift_list: list[str] = []
+        if drifted:
+            try:
+                drift_obj = json.loads(drifted)
+                if isinstance(drift_obj, list):
+                    drift_list = [str(s) for s in drift_obj]
+                elif isinstance(drift_obj, dict):
+                    drift_list = [str(s) for s in drift_obj.get("symbols", [])]
+            except (ValueError, json.JSONDecodeError):
+                drift_list = []
+
+        status = {
+            "version": __version__,
+            "trade_date": today,
+            "loops_completed": int(run["completed"]) if run else 0,
+            "loop_run": _row_to_dict(run) if run else None,
+            "pending_intents": len(pending),
+            "open_positions": len(open_pos),
+            "consecutive_no_change": no_change,
+            "recent_trades": [_row_to_dict(t) for t in recent_trades],
+            "last_heartbeat": heartbeat_obj,
+            "account_snapshot": snapshot,
+            "reconcile_drift_symbols": drift_list,
+        }
+        print(json.dumps(status, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
+
+
+def _row_to_dict(row: Any) -> dict[str, Any]:
+    if row is None:
+        return {}
+    return dict(row)
 
 
 def _cmd_ledger_init(args: argparse.Namespace) -> int:
@@ -283,6 +331,73 @@ def _cmd_intents_write(args: argparse.Namespace) -> int:
         conn.close()
 
 
+# ── measure run サブコマンド ────────────────────────────────────────────
+
+
+def _cmd_measure_run(args: argparse.Namespace) -> int:
+    """measure ジョブ: performance_snapshots を計算し loop_runs.measure_ok を更新する。
+
+    1. journal の改善を全て ledger へ反映 (measure job_run)
+    2. trade_date_close の trades から performance_snapshots を UPSERT
+    3. act_ok を再評価 → 全て True なら measure_ok を 1 にして completed を自動再計算
+    """
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    trade_date = _resolve_trade_date(args.trade_date)
+    if trade_date is None:
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        run_id = f"measure-{trade_date}"
+        job_run_id = repo.start_job_run("measure", run_id)
+        try:
+            perfs = repo.compute_performance_for_day(trade_date)
+            # act_ok を再評価し、measure_ok を True/False に反映
+            act_ok = repo.compute_act_ok(trade_date)
+            note = f"act_ok={act_ok}, snapshots={len(perfs)}"
+            repo.update_loop_step(
+                trade_date,
+                "measure_ok",
+                bool(act_ok),
+                notes=note,
+            )
+            repo.finish_job_run(job_run_id, "success")
+            print(
+                json.dumps(
+                    {
+                        "trade_date": trade_date,
+                        "snapshots": len(perfs),
+                        "act_ok": act_ok,
+                        "measure_ok": bool(act_ok),
+                        "job_run_id": job_run_id,
+                        "performance": _rows_to_dicts(perfs),
+                    },
+                    indent=2,
+                    default=str,
+                )
+            )
+            return 0
+        except Exception as e:
+            repo.finish_job_run(
+                job_run_id, "failed", json.dumps({"error": str(e)})
+            )
+            repo.update_loop_step(
+                trade_date,
+                "measure_ok",
+                False,
+                notes=f"exception: {e}",
+            )
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    finally:
+        conn.close()
+
+
 # ── パーサー構築 ──────────────────────────────────────────────────────
 
 
@@ -368,6 +483,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Trade date (YYYY-MM-DD) or AUTO (default)",
     )
     sub_intents_write.set_defaults(func=_cmd_intents_write)
+
+    # measure サブコマンド群（WP7）
+    sub_measure = sub.add_parser("measure", help="Measure job (compute daily performance)")
+    sub_measure_sub = sub_measure.add_subparsers(dest="measure_command")
+    sub_measure_run = sub_measure_sub.add_parser(
+        "run", help="Compute performance snapshots for trade_date"
+    )
+    sub_measure_run.add_argument(
+        "--trade-date",
+        default="AUTO",
+        help="Trade date (YYYY-MM-DD) or AUTO (default)",
+    )
+    sub_measure_run.set_defaults(func=_cmd_measure_run)
 
     return parser
 

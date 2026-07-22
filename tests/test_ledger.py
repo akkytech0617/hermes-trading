@@ -26,6 +26,8 @@ _REQUIRED_TABLES = {
     "loop_runs",
     "runtime_state",
     "job_runs",
+    "trades",
+    "performance_snapshots",
 }
 
 
@@ -54,12 +56,12 @@ def test_l1_migrate_creates_all_tables():
     assert _REQUIRED_TABLES.issubset(tables)
 
 
-def test_schema_version_is_3():
-    """WP6 Jobs migration 適用後のバージョンは 3 である。"""
+def test_schema_version_is_4():
+    """WP7 Measure/Improve migration 適用後のバージョンは 4 である。"""
     conn = get_connection(":memory:")
     version = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     conn.close()
-    assert version == 3
+    assert version == 4
 
 
 def test_migrate_is_idempotent(tmp_path):
@@ -70,7 +72,7 @@ def test_migrate_is_idempotent(tmp_path):
     conn2 = get_connection(db_path)  # 再適用やエラーにならないこと
     version = conn2.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
     conn2.close()
-    assert version == 3
+    assert version == 4
 
 
 # ── インテント：順序 ─────────────────────────────────────────────────────────
