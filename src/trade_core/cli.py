@@ -383,9 +383,7 @@ def _cmd_measure_run(args: argparse.Namespace) -> int:
             )
             return 0
         except Exception as e:
-            repo.finish_job_run(
-                job_run_id, "failed", json.dumps({"error": str(e)})
-            )
+            repo.finish_job_run(job_run_id, "failed", json.dumps({"error": str(e)}))
             repo.update_loop_step(
                 trade_date,
                 "measure_ok",
@@ -412,7 +410,7 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
     from trade_core.improve.contract import propose_improvement
     from trade_core.ledger.db import get_connection
     from trade_core.ledger.repository import LedgerRepository
-    from trade_core.notify.notifier import NotifyEvent, safe_send, default_notifier
+    from trade_core.notify.notifier import NotifyEvent, default_notifier, safe_send
 
     trade_date = _resolve_trade_date(args.trade_date)
     if trade_date is None:
@@ -429,9 +427,7 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
             try:
                 changes = _load_payload(args.proposal_file)
             except (json.JSONDecodeError, OSError) as e:
-                repo.finish_job_run(
-                    job_run_id, "failed", json.dumps({"error": str(e)})
-                )
+                repo.finish_job_run(job_run_id, "failed", json.dumps({"error": str(e)}))
                 print(json.dumps({"error": str(e)}), file=sys.stderr)
                 return 1
         try:
@@ -481,9 +477,7 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
             )
             return 0
         except Exception as e:
-            repo.finish_job_run(
-                job_run_id, "failed", json.dumps({"error": str(e)})
-            )
+            repo.finish_job_run(job_run_id, "failed", json.dumps({"error": str(e)}))
             print(json.dumps({"error": str(e)}), file=sys.stderr)
             return 1
     finally:
@@ -649,7 +643,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub_intents_write.set_defaults(func=_cmd_intents_write)
 
     # measure サブコマンド群（WP7）
-    sub_measure = sub.add_parser("measure", help="Measure job (compute daily performance)")
+    sub_measure = sub.add_parser(
+        "measure", help="Measure job (compute daily performance)"
+    )
     sub_measure_sub = sub_measure.add_subparsers(dest="measure_command")
     sub_measure_run = sub_measure_sub.add_parser(
         "run", help="Compute performance snapshots for trade_date"

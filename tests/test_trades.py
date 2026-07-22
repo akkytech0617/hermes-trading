@@ -96,8 +96,9 @@ def test_m1_sell_close_creates_trade_with_correct_pnl(repo: LedgerRepository):
     _seed_policy(repo)
     buy_order = _submit_buy(repo, "buy-1", qty=10, px=100.0)
     repo.record_fill(buy_order, 10, 100.0)
-    sell_order = _submit_sell(repo, "sell-1", qty=10, px=90.0,
-                              reason_code="forced_drawdown")
+    sell_order = _submit_sell(
+        repo, "sell-1", qty=10, px=90.0, reason_code="forced_drawdown"
+    )
     repo.record_fill(sell_order, 10, 90.0)
 
     trades = repo.list_trades()

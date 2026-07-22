@@ -15,7 +15,9 @@ def repo() -> LedgerRepository:
 
 
 def _seed_active_policy(
-    repo: LedgerRepository, policy_id: str = "P1", version: int = 1,
+    repo: LedgerRepository,
+    policy_id: str = "P1",
+    version: int = 1,
     capital_share: float = 0.05,
 ) -> None:
     repo.upsert_policy(
@@ -69,8 +71,7 @@ def test_m4_safe_apply_creates_new_active_and_supersedes_old(
 
     # 新 version=2 が active になっている
     new_row = repo._conn.execute(
-        "SELECT status, capital_share FROM policies "
-        "WHERE policy_id='P1' AND version=2"
+        "SELECT status, capital_share FROM policies WHERE policy_id='P1' AND version=2"
     ).fetchone()
     assert new_row["status"] == "active"
     assert float(new_row["capital_share"]) == pytest.approx(0.06)
@@ -99,8 +100,7 @@ def test_m4_safe_apply_then_rollback_restores_state(
 
     # 旧 version=1 が active に戻る
     old = repo._conn.execute(
-        "SELECT status, capital_share FROM policies "
-        "WHERE policy_id='P1' AND version=1"
+        "SELECT status, capital_share FROM policies WHERE policy_id='P1' AND version=1"
     ).fetchone()
     assert old["status"] == "active"
     assert float(old["capital_share"]) == pytest.approx(0.05)
@@ -144,9 +144,11 @@ def test_m4_dangerous_apply_is_rejected(repo: LedgerRepository) -> None:
     assert status == "skipped_non_safe"
 
     # 旧 version はそのまま active、新 version は作られない
-    rows = list(repo._conn.execute(
-        "SELECT version, status FROM policies WHERE policy_id='P1'"
-    ).fetchall())
+    rows = list(
+        repo._conn.execute(
+            "SELECT version, status FROM policies WHERE policy_id='P1'"
+        ).fetchall()
+    )
     assert len(rows) == 1
     assert rows[0]["version"] == 1
     assert rows[0]["status"] == "active"
@@ -168,15 +170,10 @@ def test_m5_double_apply_is_skipped(repo: LedgerRepository) -> None:
 def test_m5_classify_improvement_change_rules() -> None:
     """classify_improvement_change の safe / dangerous 分岐検証。"""
     assert (
-        LedgerRepository.classify_improvement_change(
-            {"dangerous": True}
-        )
-        == "dangerous"
+        LedgerRepository.classify_improvement_change({"dangerous": True}) == "dangerous"
     )
     assert (
-        LedgerRepository.classify_improvement_change(
-            {"action": "retire_policy"}
-        )
+        LedgerRepository.classify_improvement_change({"action": "retire_policy"})
         == "dangerous"
     )
     assert (
@@ -191,10 +188,7 @@ def test_m5_classify_improvement_change_rules() -> None:
         )
         == "safe"
     )
-    assert (
-        LedgerRepository.classify_improvement_change({})
-        == "safe"
-    )
+    assert LedgerRepository.classify_improvement_change({}) == "safe"
 
 
 def test_m5_rollback_unapplied_returns_safely(

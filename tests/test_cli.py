@@ -466,8 +466,9 @@ def test_improve_propose_safe_and_apply(tmp_db, tmp_path, capsys):
     }
     f = tmp_path / "proposal.json"
     f.write_text(json.dumps(proposal))
-    rc = main(["improve", "propose", "--trade-date", TRADE_DATE,
-               "--proposal-file", str(f)])
+    rc = main(
+        ["improve", "propose", "--trade-date", TRADE_DATE, "--proposal-file", str(f)]
+    )
     assert rc == 0
     captured = capsys.readouterr()
     data = json.loads(captured.out)
@@ -482,10 +483,12 @@ def test_improve_propose_safe_and_apply(tmp_db, tmp_path, capsys):
 
     repo, conn = _open_repo(tmp_db)
     try:
-        rows = list(repo.conn.execute(
-            "SELECT version, status, capital_share FROM policies "
-            "WHERE policy_id='p1' ORDER BY version"
-        ).fetchall())
+        rows = list(
+            repo.conn.execute(
+                "SELECT version, status, capital_share FROM policies "
+                "WHERE policy_id='p1' ORDER BY version"
+            ).fetchall()
+        )
         assert len(rows) == 2
         assert rows[0]["version"] == 1
         assert rows[0]["status"] == "superseded"
@@ -505,10 +508,8 @@ def test_improve_apply_dangerous_returns_2(tmp_db, tmp_path, capsys):
         cur_ver = info[0]
         bid = repo.insert_safe_improvement_proposal(
             analysis="retire",
-            before_json={"policy_id": "p1", "version": cur_ver,
-                         "capital_share": 0.05},
-            after_json={"policy_id": "p1", "version": cur_ver + 1,
-                        "status": "paused"},
+            before_json={"policy_id": "p1", "version": cur_ver, "capital_share": 0.05},
+            after_json={"policy_id": "p1", "version": cur_ver + 1, "status": "paused"},
             change_class="dangerous",
             trade_date=TRADE_DATE,
         )
@@ -539,8 +540,7 @@ def test_improve_rollback_restores_old_policy(tmp_db, tmp_path, capsys):
     }
     f = tmp_path / "proposal.json"
     f.write_text(json.dumps(proposal))
-    main(["improve", "propose", "--trade-date", TRADE_DATE,
-          "--proposal-file", str(f)])
+    main(["improve", "propose", "--trade-date", TRADE_DATE, "--proposal-file", str(f)])
     pid = json.loads(capsys.readouterr().out)["proposal_id"]
     main(["improve", "apply", "--proposal-id", str(pid)])
     capsys.readouterr()
@@ -552,10 +552,12 @@ def test_improve_rollback_restores_old_policy(tmp_db, tmp_path, capsys):
 
     repo, conn = _open_repo(tmp_db)
     try:
-        rows = list(repo.conn.execute(
-            "SELECT version, status FROM policies WHERE policy_id='p1' "
-            "ORDER BY version"
-        ).fetchall())
+        rows = list(
+            repo.conn.execute(
+                "SELECT version, status FROM policies WHERE policy_id='p1' "
+                "ORDER BY version"
+            ).fetchall()
+        )
         assert rows[0]["status"] == "active"
         assert rows[1]["status"] == "superseded"
     finally:

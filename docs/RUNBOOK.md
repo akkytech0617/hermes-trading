@@ -128,29 +128,78 @@ Full CLI (force-close, stop, approve, rollback, backup/restore, diagnostics)
 will be added in WP7 and WP9.
 `pause` / `resume` / `runtime once` / `intent add` commands are not provided.
 
-### SQLite verification (WP6)
+### Measure / Improve CLI (WP7)
+
+Hermes measure / improve job が使うコマンド。Phase 1 では safe improvement のみ自動適用
+する。 dangerous は `awaiting_human` のまま残し、 Phase 3 の WP9 operations CLI から承認する。
 
 ```bash
-# job_runs: job 成功・失敗の追跡
+# measure: performance_snapshots を再計算し loop_runs.measure_ok を更新
+trade-core measure run --trade-date AUTO
+
+# improve propose: 解析して proposal を保存（apply しない）
+#   --proposal-file 省略時は no_change の提案を作成し consecutive_no_change を bump
+trade-core improve propose --trade-date AUTO
+# safe 提案の例 (capital_share 微調整)
+cat > proposal.json <<'JSON'
+{
+  "action": "capital_share_bump",
+  "policy_id": "P1",
+  "new_capital_share": 0.06,
+  "new_hypothesis": "post-trade tune",
+  "delta": 0.01
+}
+JSON
+trade-core improve propose --trade-date AUTO --proposal-file proposal.json
+
+# improve apply: safe を原子的に適用。 dangerous は exit 2。
+trade-core improve apply --proposal-id N
+
+# improve rollback: applied の safe を取り消す
+trade-core improve rollback --improvement-id N
+```
+
+`--trade-date AUTO` は `current_trade_date(now_jst())` で解決する。 core session
+外（06:00-21:00 JST）は None になり exit 1、 明示 `YYYY-MM-DD` で回避する。
+
+### SQLite verification (WP6 + WP7)
+
+```bash
+# WP6: job_runs: job 成功・失敗の追跡
 sqlite3 .state/ledger.sqlite3 "SELECT job_name, run_id, status, started_at, finished_at FROM job_runs ORDER BY id DESC LIMIT 20;"
 
-# job error 詳細
+# WP6: job error 詳細
 sqlite3 .state/ledger.sqlite3 "SELECT job_name, run_id, error_json FROM job_runs WHERE status='failed' ORDER BY id DESC LIMIT 10;"
 
-# observations: Research 成果物
+# WP6: observations: Research 成果物
 sqlite3 .state/ledger.sqlite3 "SELECT id, trade_date, source_run_id, substr(payload_json,1,80) FROM observations ORDER BY id DESC LIMIT 10;"
 
-# intents: Policy 成果物
+# WP6: intents: Policy 成果物
 sqlite3 .state/ledger.sqlite3 "SELECT intent_id, trade_date, symbol, side, qty, status, order_style, policy_id FROM intents ORDER BY id DESC LIMIT 20;"
 
-# hold_decisions
+# WP6: hold_decisions
 sqlite3 .state/ledger.sqlite3 "SELECT id, trade_date, policy_id, reason_code FROM hold_decisions ORDER BY id DESC LIMIT 10;"
 
-# account_snapshot (runtime が各 cycle で書き込む)
+# WP6: account_snapshot (runtime が各 cycle で書き込む)
 sqlite3 .state/ledger.sqlite3 "SELECT value_json FROM runtime_state WHERE key='account_snapshot';"
 
-# schema version 確認（3 = WP6 migration 適用済み）
+# schema version 確認（4 = WP7 migration 適用済み）
 sqlite3 .state/ledger.sqlite3 "SELECT MAX(version) FROM schema_version;"
+
+# WP7: trades (SELL 完了ごとの実現損益)
+sqlite3 .state/ledger.sqlite3 "SELECT intent_id_open, intent_id_close, symbol, qty, entry_px, exit_px, pnl_abs, pnl_pct, exit_reason FROM trades ORDER BY id DESC LIMIT 10;"
+
+# WP7: performance_snapshots (Policy/version 別日次集計)
+sqlite3 .state/ledger.sqlite3 "SELECT trade_date, policy_id, policy_version, realized_pnl, trade_count, win_count, loss_count, win_rate FROM performance_snapshots ORDER BY trade_date DESC LIMIT 10;"
+
+# WP7: loop_runs (5 step 完了追跡)
+sqlite3 .state/ledger.sqlite3 "SELECT trade_date, research_ok, decide_ok, act_ok, measure_ok, improve_ok, completed FROM loop_runs ORDER BY trade_date DESC LIMIT 10;"
+
+# WP7: improvements (safe / dangerous / awaiting_human / applied / rolled_back)
+sqlite3 .state/ledger.sqlite3 "SELECT id, change_class, apply_status, no_change, trade_date FROM improvements ORDER BY id DESC LIMIT 10;"
+
+# WP7: consecutive_no_change
+sqlite3 .state/ledger.sqlite3 "SELECT value_json FROM runtime_state WHERE key='consecutive_no_change';"
 ```
 
 DB パスは環境変数 `TRADE_CORE_DB_PATH` で上書き可能。テスト時や別環境での実行時に使う:
@@ -158,4 +207,13 @@ DB パスは環境変数 `TRADE_CORE_DB_PATH` で上書き可能。テスト時�
 ```bash
 export TRADE_CORE_DB_PATH=/tmp/test-ledger.sqlite3
 trade-core context policy --trade-date 2026-07-21
+trade-core measure run --trade-date 2026-07-21
+trade-core improve propose --trade-date 2026-07-21
 ```
+
+## Notify (WP7)
+
+Anomaly / no_change 5回連続 / reconcile drift は LoggingNotifier (stdout + logging) で
+JSON 1行を出力する。 Test やローカル運用では `TRADE_CORE_NOTIFY_FILE=/path/notif.jsonl` を
+指定すると LoggingNotifier + FileNotifier の CompositeNotifier が自動選択され、 JSONL に
+追記される。 Slack 送信は Phase 1 では実装しない（ OQ-5 と同様の deferred）。

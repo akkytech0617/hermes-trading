@@ -71,9 +71,7 @@ class LoggingNotifier:
         try:
             line = json.dumps(event.to_dict(), sort_keys=True, default=str)
         except (TypeError, ValueError):
-            line = json.dumps(
-                {"kind": event.kind, "severity": event.severity}
-            )
+            line = json.dumps({"kind": event.kind, "severity": event.severity})
         logger.info("notify: %s", line)
         return True
 
@@ -97,9 +95,7 @@ class FileNotifier:
                 f.write("\n")
             return True
         except OSError as exc:
-            logger.warning(
-                "FileNotifier(%s) failed to write: %s", self._path, exc
-            )
+            logger.warning("FileNotifier(%s) failed to write: %s", self._path, exc)
             return False
 
 

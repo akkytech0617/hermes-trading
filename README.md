@@ -2,8 +2,8 @@
 
 Autonomous SIMULATE trading core for Hermes Agent.
 
-**Status:** WP6 complete (Hermes Research/Policy contract + context/write CLI).
-348 tests green, 5 live-marker deselected.
+**Status:** WP7 complete (Measure / Improve / safe strategy update + notifier +
+e2e feedback loop). 391 tests green, 5 live-marker deselected.
 
 ## Design docs (start here)
 
@@ -109,11 +109,40 @@ with exit 1. Pass an explicit `YYYY-MM-DD` to override.
 
 See [`docs/RUNBOOK.md`](docs/RUNBOOK.md) for verification examples.
 
+### Measure / Improve CLI (WP7)
+
+Hermes measure / improve jobs use these commands. Phase 1 applies safe
+improvements automatically and leaves dangerous ones as `awaiting_human`
+(WP9 operations CLI will handle approval).
+
+```bash
+# Measure: compute performance_snapshots from trades, update loop_runs.measure_ok
+trade-core measure run --trade-date AUTO
+
+# Improve propose: save a proposal (no_change when --proposal-file is omitted)
+trade-core improve propose --trade-date AUTO
+# Or with a JSON proposal file:
+trade-core improve propose --trade-date AUTO --proposal-file proposal.json
+
+# Improve apply: safe proposals are applied atomically (exit 2 = dangerous)
+trade-core improve apply --proposal-id N
+
+# Improve rollback: revert an applied safe improvement
+trade-core improve rollback --improvement-id N
+
+# Status (DB-backed snapshot)
+trade-core status
+```
+
+`--trade-date AUTO` resolves via `current_trade_date(now_jst())`. Outside the
+core session the command errors with exit 1; pass an explicit `YYYY-MM-DD` to
+override.
+
 ## Legacy catalog (read-only source of parts)
 
 `~/.hermes/scripts/trading/`
 
 ## Next step
 
-Execute **WP7** in `docs/03-implementation-playbook.md` (Measure/Improve/strategy update).
-WP0-WP6 are complete.
+Execute **WP8** in `docs/03-implementation-playbook.md` (OpenD SIM 3-loop 証).
+WP0-WP7 are complete.

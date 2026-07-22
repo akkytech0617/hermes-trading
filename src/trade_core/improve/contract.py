@@ -6,7 +6,6 @@ WP7 で導入される Measure/Improve ループの核となる層。危険な�
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -168,11 +167,7 @@ def rollback_improvement(
         improvement_id=improvement_id,
         change_class=str(row["change_class"]),
         status=status,
-        notes=(
-            "rolled back to before_json"
-            if status == "rolled_back"
-            else status
-        ),
+        notes=("rolled back to before_json" if status == "rolled_back" else status),
     )
 
 

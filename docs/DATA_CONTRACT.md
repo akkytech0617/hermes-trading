@@ -219,17 +219,113 @@ Position は建玉を作った Policy/version に帰属させる。
 `positions.policy_id` と `positions.policy_version` が帰属を示す。
 別 Policy による同一銘柄への買い増しを禁止する（Safety precheck で拒否）。
 
-## loop_runs.completed Contract (WP7)
+## loop_runs.completed Contract (WP7 implemented)
 
 `loop_runs.completed` は Research、Decide、Act、Measure、Improve の 5 step が
-揃った場合だけ更新される。5項目の更新後に自動再計算し、呼び出し側の任意操作にしない。
+揃った場合だけ更新される。5項目の更新後に `update_loop_step()` で自動再計算し、
+呼び出し側の任意操作にしない。
 
-## Safe/Dangerous Improvement Contract (WP7)
+| step | 何が True を返すか |
+|------|-------------------|
+| `research_ok` | `observations` に `trade_date >= D` が 1 件以上ある |
+| `decide_ok` | `intents` または `hold_decisions` に `trade_date >= D` が 1 件以上ある |
+| `act_ok` | `trade_date <= D` で `status in ('pending','submitted')` が 0 件 |
+| `measure_ok` | `measure run --trade-date D` が成功 (`act_ok` も True である必要あり) |
+| `improve_ok` | `improvements` に `trade_date=D` の行がある (no_change=1 でも可) |
 
-- safe improvement は新しい Policy version として原子的に適用し、旧 version を
-  `superseded` にする。rollback 用の before/after data を保存する。
-- dangerous improvement は `awaiting_human` に留め、自動適用しない。
-  承認は WP9 の operations CLI 経由。
+## safe Improvement Contract (WP7 implemented)
+
+`apply_safe_improvement(improvement_id)` は:
+
+- `change_class == 'safe'` かつ `apply_status == 'pending'` を要求する
+- `BEGIN IMMEDIATE` で:
+  1. `policies (policy_id=before.policy_id, version=before.version)` を `superseded` に更新
+  2. `policies` に新 version を active で UPSERT (`parent_version=old_version`)
+  3. `improvements.apply_status` を `applied` に更新
+- 失敗時は `ROLLBACK`。`apply_status` は `pending` のまま。
+- 戻り値: `"applied"` / `"skipped_non_safe"` / `"skipped_not_pending"` /
+  `"skipped_no_target"`
+
+`rollback_improvement(improvement_id)` は `apply_status == 'applied'` のみ対象。
+`before_json` の内容で旧 version を `active` 復元、新 version を `superseded` にして
+`improvements.apply_status` を `rolled_back` に更新する。
+
+## dangerous Improvement Contract (WP7 implemented)
+
+`classify_improvement_change()` が次を dangerous と判定する:
+
+- `{"dangerous": True}`
+- `{"action": "retire_policy"}`
+- `{"action": "capital_share_bump", "delta": d}` で `|d| > 0.05`
+
+`propose_improvement()` は dangerous を `apply_status='awaiting_human'` で保存し、
+自動適用しない。`trade-core improve apply --proposal-id N` も dangerous に対し
+`exit 2` で拒否する。承認は Phase 3 の WP9 operations CLI で実施。
+
+## trades Contract (WP7 implemented)
+
+`record_fill()` の同一トランザクション内で、SELL intent が完全に約定し
+`positions.qty == 0` に遷移した瞬間に `_record_trade_on_sell_close_tx()` が
+`trades` 行を作成する。
+
+| カラム | 値 |
+|--------|----|
+| `intent_id_open` | 同 symbol/policy 帰属の最も古い `status='filled'` の BUY intent |
+| `intent_id_close` | 当該 SELL intent |
+| `entry_px` | BUY 起点の fills の加重平均価格 (qty × px を sum / qty を sum) |
+| `exit_px` | SELL fills の加重平均価格 |
+| `qty` | 実約定数量 (partial SELL には作らない、full close のみ) |
+| `pnl_abs` | `(exit_px - entry_px) * qty` |
+| `pnl_pct` | `(exit_px - entry_px) / entry_px * 100` |
+| `holding_seconds` | `strftime('%s','now') - strftime('%s', opened_at, '-9 hours')` |
+| `exit_reason` | SELL intent の `reason_code` |
+| `policy_id` / `policy_version` | SELL intent 帰属 (起点 BUY と一致) |
+
+起点 BUY が同 policy で見つからない場合、`market_flag('trade_origin_missing')`
+を残し、`trades` 行は作らない。
+
+## performance_snapshots Contract (WP7 implemented)
+
+`compute_performance_for_day(trade_date)` が `trades` を `(policy_id, policy_version)` で
+集計し、`performance_snapshots` に UPSERT する。`UNIQUE (trade_date, policy_id, policy_version)`
+制約で重複保存を禁止。
+
+| カラム | 値 |
+|--------|----|
+| `realized_pnl` | `SUM(pnl_abs)` |
+| `trade_count` | `COUNT(*)` |
+| `win_count` | `SUM(CASE WHEN pnl_abs > 0 THEN 1 ELSE 0 END)` |
+| `loss_count` | `SUM(CASE WHEN pnl_abs <= 0 THEN 1 ELSE 0 END)` |
+| `win_rate` | `win_count / trade_count * 100` (trade_count=0 の時は 0) |
+
+`measure run --trade-date D` CLI が `compute_performance_for_day` を呼び出し、
+成功時に `loop_runs.measure_ok=1` を設定 (`act_ok` も True なら)。
+
+## consecutive_no_change Contract (WP7 implemented)
+
+`runtime_state['consecutive_no_change']` は JSON `{"count": N}` で保存し、
+`insert_no_change_improvement()` の呼び出しで `N=N+1`、明示的な
+`reset_consecutive_no_change()` で `N=0` に戻す。
+
+`propose_improvement()` が `change_class='safe'` で保存し、
+`get_consecutive_no_change() >= 5` のとき `notify(no_change_5x)` を発火し、
+`reset_consecutive_no_change()` でリセットする。
+
+## notify Contract (WP7 implemented)
+
+`Notifier.send(event) -> bool` プロトコルを満たす任意のオブジェクトが
+`trade-core improve propose` などのコマンド内で `safe_send(notifier, event)` 経由で
+呼ばれ、戻り値 (bool) だけが呼び出し側に伝わる。`send()` 内の例外は握り潰され、
+メインルーチン (measure / improve) は通知障害で停止しない。
+
+実装:
+
+- `LoggingNotifier`: 標準 logging と stdout に JSON 1 行
+- `FileNotifier`: JSONL 形式でファイル追記
+- `CompositeNotifier`: 複数 Notifier を束ね、いずれかが True なら success
+- `default_notifier()`: `TRADE_CORE_NOTIFY_FILE` 環境変数があれば FileNotifier を追加
+
+Slack 送信は WP7 では実装しない (OQ-5 と同様の deferred)。
 
 ## job_runs Contract (WP6 implemented)
 

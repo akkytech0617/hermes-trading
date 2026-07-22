@@ -757,10 +757,7 @@ class LedgerRepository:
                 result_status = IntentStatus.SUBMITTED
 
             # 5. SELL でポジションが closed に遷移した瞬間、trades 行を作る
-            if (
-                result_status == IntentStatus.FILLED
-                and intent["side"] == Side.SELL
-            ):
+            if result_status == IntentStatus.FILLED and intent["side"] == Side.SELL:
                 pos_row = self._conn.execute(
                     "SELECT qty, status FROM positions WHERE symbol=?",
                     (intent["symbol"],),
@@ -951,9 +948,7 @@ class LedgerRepository:
         qty = int(close_row["filled_qty"])
 
         pnl_abs = (exit_px - entry_px) * qty
-        pnl_pct = (
-            (exit_px - entry_px) / entry_px * 100.0 if entry_px > 0 else 0.0
-        )
+        pnl_pct = (exit_px - entry_px) / entry_px * 100.0 if entry_px > 0 else 0.0
 
         pos_row = self._conn.execute(
             "SELECT opened_at FROM positions WHERE symbol=?",
@@ -966,9 +961,7 @@ class LedgerRepository:
                       CAST(strftime('%s', ?, '-9 hours') AS INTEGER) AS holding_seconds""",
             (str(opened_at_iso),),
         ).fetchone()
-        holding_seconds = (
-            max(0, int(hold_row["holding_seconds"])) if hold_row else 0
-        )
+        holding_seconds = max(0, int(hold_row["holding_seconds"])) if hold_row else 0
 
         cur = self._conn.execute(
             """INSERT INTO trades
@@ -1225,7 +1218,9 @@ class LedgerRepository:
                 trade_date=trade_date,
                 policy_id=r["policy_id"],
                 policy_version=(
-                    int(r["policy_version"]) if r["policy_version"] is not None else None
+                    int(r["policy_version"])
+                    if r["policy_version"] is not None
+                    else None
                 ),
                 realized_pnl=float(r["realized_pnl"] or 0.0),
                 trade_count=trade_count,
@@ -1418,14 +1413,20 @@ class LedgerRepository:
     ) -> int:
         """insert_improvement の拡張版。before_json / after_json / trade_date を
         同時に保存する。"""
-        ch = changes_json if isinstance(changes_json, str) else json.dumps(
-            changes_json, sort_keys=True
+        ch = (
+            changes_json
+            if isinstance(changes_json, str)
+            else json.dumps(changes_json, sort_keys=True)
         )
-        bj = before_json if isinstance(before_json, str) else json.dumps(
-            before_json, sort_keys=True
+        bj = (
+            before_json
+            if isinstance(before_json, str)
+            else json.dumps(before_json, sort_keys=True)
         )
-        aj = after_json if isinstance(after_json, str) else json.dumps(
-            after_json, sort_keys=True
+        aj = (
+            after_json
+            if isinstance(after_json, str)
+            else json.dumps(after_json, sort_keys=True)
         )
         cur = self._conn.execute(
             """INSERT INTO improvements

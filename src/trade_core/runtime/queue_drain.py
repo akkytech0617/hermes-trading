@@ -60,9 +60,15 @@ def _intent_from_row(row: object) -> Intent:
 
 
 def _is_stale(ts: str, now: datetime, stale_after_sec: int) -> bool:
+    """intent の生成時刻 ``ts`` から経過秒数が ``stale_after_sec`` 以上なら
+    stale と判定する。tz naive/aware の混在に両対応する。"""
     created = datetime.fromisoformat(ts)
-    if created.tzinfo is None and now.tzinfo is not None:
-        created = created.replace(tzinfo=now.tzinfo)
+    if created.tzinfo is None:
+        if now.tzinfo is not None:
+            created = created.replace(tzinfo=now.tzinfo)
+    else:
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=created.tzinfo)
     return (now - created).total_seconds() >= stale_after_sec
 
 
