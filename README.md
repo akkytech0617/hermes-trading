@@ -2,8 +2,7 @@
 
 Autonomous SIMULATE trading core for Hermes Agent.
 
-**Status:** WP7 complete (Measure / Improve / safe strategy update + notifier +
-e2e feedback loop). 391 tests green, 5 live-marker deselected.
+**Status:** WP8 complete (OpenD SIM mapping, cron schedule, reconcile CLI, acceptance harness). 409 tests green, 5 live-marker deselected.
 
 ## Design docs (start here)
 
@@ -138,11 +137,28 @@ trade-core status
 core session the command errors with exit 1; pass an explicit `YYYY-MM-DD` to
 override.
 
+### Reconcile / WP8 operations
+
+```bash
+# Pre-flight: compare broker positions vs ledger positions
+trade-core reconcile check
+
+# Runtime lifecycle (cron or manual)
+~/.hermes/scripts/trade-core/jobs/runtime-start.sh   # start with PID file
+~/.hermes/scripts/trade-core/jobs/runtime-stop.sh    # graceful SIGTERM
+
+# Cron schedule (OQ-6: session times fixed in timebase.py, schedule in cron)
+crontab ~/.hermes/scripts/trade-core/jobs/crontab.txt
+
+# 3-loop acceptance run (requires OpenD SIM)
+~/.hermes/scripts/trade-core/jobs/acceptance_run.sh
+```
+
 ## Legacy catalog (read-only source of parts)
 
 `~/.hermes/scripts/trading/`
 
 ## Next step
 
-Execute **WP8** in `docs/03-implementation-playbook.md` (OpenD SIM 3-loop 証).
-WP0-WP7 are complete.
+Execute **WP9** in `docs/03-implementation-playbook.md` (運用・保守 API).
+WP0-WP8 are complete.

@@ -93,6 +93,122 @@ trade-core runtime run
 kill -TERM <runtime_pid>
 ```
 
+## WP8: OpenD SIM 運用手順
+
+### Cron schedule (OQ-6 解決)
+
+セッション時刻 (21:00-06:00 JST) は `timebase.py` のデータ契約として固定。
+監視スケジュールは `jobs/crontab.txt` に分離。
+
+```bash
+# crontab 設置
+crontab ~/.hermes/scripts/trade-core/jobs/crontab.txt
+
+# 確認
+crontab -l
+```
+
+スケジュール概要 (JST, 月-金):
+
+| 時刻 | 内容 | スクリプト |
+|------|------|-----------|
+| 20:50 | OpenD 起動 | `jobs/opend-start.sh` |
+| 20:55 | Runtime 起動 | `jobs/runtime-start.sh` |
+| 21:05 | Hermes Research job | (Hermes Agent で別途登録) |
+| 21:15 | Hermes Policy job | (Hermes Agent で別途登録) |
+| 05:30 | Hermes Measure job | (Hermes Agent で別途登録) |
+| 05:40 | Hermes Improve job | (Hermes Agent で別途登録) |
+| 06:05 | Runtime 停止 | `jobs/runtime-stop.sh` |
+| 06:10 | OpenD 停止 | `jobs/opend-stop.sh` |
+
+### Runtime start/stop (手動)
+
+```bash
+# 起動 (PID file: .state/runtime.pid)
+~/.hermes/scripts/trade-core/jobs/runtime-start.sh
+
+# 停止 (graceful SIGTERM, 30s timeout → SIGKILL)
+~/.hermes/scripts/trade-core/jobs/runtime-stop.sh
+```
+
+### Pre-flight reconcile check (OQ-2 解決)
+
+Runtime 起動前に broker positions と ledger positions の差異を確認:
+
+```bash
+trade-core reconcile check
+```
+
+差異 (drift) がある場合:
+- drift 銘柄の新規 BUY は Runtime 起動後に reconcile gate でブロックされる
+- 差異を推測で自動補完しない
+- 旧システムのポジションが残っている場合は、旧 TM で決済するか手動でクリーンする
+
+### 初回起動手順
+
+```bash
+# 1. 旧TM停止確認
+pgrep -af trading_manager || echo "OK: legacy TM not running"
+
+# 2. OpenD 起動
+~/.hermes/scripts/trade-core/jobs/opend-start.sh
+ss -tlnp | grep 11111  # listen 確認 (curl は禁止)
+
+# 3. Ledger 初期化
+trade-core ledger init
+
+# 4. Pre-flight reconcile
+trade-core reconcile check
+
+# 5. Runtime 起動
+~/.hermes/scripts/trade-core/jobs/runtime-start.sh
+
+# 6. Hermes job 実行 (Research → Policy → Measure → Improve)
+#    各 job は jobs/*_prompt.md に従い Hermes Agent が実行
+
+# 7. Runtime 停止
+~/.hermes/scripts/trade-core/jobs/runtime-stop.sh
+
+# 8. OpenD 停止
+~/.hermes/scripts/trade-core/jobs/opend-stop.sh
+```
+
+### 3-loop acceptance test
+
+```bash
+# acceptance run (OpenD SIM で 3 loop を実行)
+TRADE_CORE_DB_PATH=~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
+  ~/.hermes/scripts/trade-core/jobs/acceptance_run.sh
+```
+
+合格条件 (A1-A6):
+- A1: Runtime が schedule どおり開始・終了する
+- A2: Broker/Ledger が reconcile 後に一致する
+- A3: SIM Intent が Broker の terminal state と Ledger に到達する
+- A4: `loop_runs.completed >= 3`
+- A5: fatal anomaly, 二重実行, short, leverage, REAL order がない
+- A6: Policy 別成績と strategy update 履歴を確認できる
+
+### 通知 (WP8)
+
+通知ファイル (JSONL) は cron 環境変数 `TRADE_CORE_NOTIFY_FILE` で指定:
+
+```bash
+# 通知ファイル確認
+cat ~/.hermes/scripts/trade-core/.state/notify.jsonl | jq .
+
+# 異常通知がないか確認
+grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl
+```
+
+### Reconcile CLI (WP8)
+
+```bash
+# Broker vs Ledger positions の比較
+trade-core reconcile check
+# 出力: ledger_positions, broker_positions, drift_symbols, drift_count
+```
+
 ## CLI Commands (current)
 
 ### Runtime (WP5)

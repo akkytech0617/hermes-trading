@@ -516,3 +516,29 @@ JSON Schema ファイルは draft-07 形式で `schema_version=1`。パッケー
   ]
 }
 ```
+
+## WP8: OpenD SIM Mapping Contract (WP8)
+
+### OpenDBroker → LEGACY script mapping
+
+| メソッド | LEGACY スクリプト | 引数 | レスポンス形式 |
+|----------|-------------------|------|----------------|
+| `quotes()` | `quote/get_snapshot.py` | positional args `US.XXX US.YYY --json` | `{"data": [{"code", "last_price"}]}` |
+| `place()` | `trade/place_order.py` | `--code --side --quantity --price --trd-env SIMULATE --json` | `{"order_id", "status"}` |
+| `poll_order()` | `trade/get_orders.py` | `--market US --trd-env SIMULATE --json` (全注文取得 → filter) | `{"orders": [{"order_id", "status", "dealt_qty", "dealt_avg_price"}]}` |
+| `cancel()` | `trade/cancel_order.py` | `--order-id X --trd-env SIMULATE --market US --json` | `{"status": "cancelled"}` |
+| `positions()` | `trade/get_portfolio.py` | `--market US --trd-env SIMULATE --json` | `{"funds": {"cash"}, "positions": [{"code", "qty", "average_cost"}]}` |
+| `cash()` | `trade/get_portfolio.py` | 同上 | `funds.cash` を抽出 |
+
+フィールドマッピング: `dealt_qty` → `filled_qty`, `dealt_avg_price` → `avg_px`, `last_price` → `last`
+
+### Cron schedule (OQ-6 解決)
+
+セッション時刻 (21:00-06:00 JST) は `timebase.py` のデータ契約として固定。
+監視スケジュールは `jobs/crontab.txt` に分離。
+
+### Reconcile check (OQ-2 解決)
+
+`trade-core reconcile check` が broker positions と ledger positions を比較し、
+drift を JSON で出力する。drift がある銘柄の新規 BUY は Runtime の
+reconcile gate でブロックされる。差異を推測で自動補完しない。
