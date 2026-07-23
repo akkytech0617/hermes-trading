@@ -243,3 +243,81 @@ def test_invalid_trade_qty_rejected_by_check_constraint(
                VALUES ('buy-1','sell-1','US.AAA',0,1.0,1.0,0.0,0.0, 0,
                        'P1',1,'2026-07-22','2026-07-22')"""
         )
+
+
+def test_second_roundtrip_pairs_with_second_buy_not_first(
+    repo: LedgerRepository,
+) -> None:
+    """2回目のラウンドトリップ (BUY2→SELL2) が BUY1 ではなく BUY2 と
+    ペアリングされることを検証する (P1 #1 修正)。"""
+    _seed_policy(repo)
+    # 1回目: BUY1 → fill → SELL1 → fill (position close)
+    buy1 = _submit_buy(repo, "buy-1", qty=10, px=100.0)
+    repo.record_fill(buy1, 10, 100.0)
+    sell1 = _submit_sell(repo, "sell-1", qty=10, px=110.0)
+    repo.record_fill(sell1, 10, 110.0)
+    assert len(repo.list_trades()) == 1
+
+    # 2回目: BUY2 → fill → SELL2 → fill (position close)
+    buy2 = _submit_buy(repo, "buy-2", qty=5, px=200.0)
+    repo.record_fill(buy2, 5, 200.0)
+    sell2 = _submit_sell(repo, "sell-2", qty=5, px=210.0)
+    repo.record_fill(sell2, 5, 210.0)
+
+    trades = repo.list_trades()
+    assert len(trades) == 2
+    # list_trades は最新順 (DESC) なので trades[0] が2回目
+    t2 = trades[0]
+    assert t2["intent_id_open"] == "buy-2"
+    assert t2["intent_id_close"] == "sell-2"
+    assert t2["entry_px"] == pytest.approx(200.0)
+    assert t2["exit_px"] == pytest.approx(210.0)
+
+
+def test_entry_px_uses_avg_cost_for_multi_buy_position(
+    repo: LedgerRepository,
+) -> None:
+    """複数 BUY intent で構築したポジションの entry_px が
+    positions.avg_cost (加重平均) と一致することを検証する (P1 #2 修正)。"""
+    _seed_policy(repo)
+    # BUY1: 10株 @100
+    buy1 = _submit_buy(repo, "buy-1", qty=10, px=100.0)
+    repo.record_fill(buy1, 10, 100.0)
+    # BUY2: 10株 @200 (買い増し)
+    buy2 = _submit_buy(repo, "buy-2", qty=10, px=200.0)
+    repo.record_fill(buy2, 10, 200.0)
+
+    # ポジションは 20株、avg_cost = (10*100 + 10*200) / 20 = 150
+    positions = repo.get_open_positions()
+    assert len(positions) == 1
+    assert positions[0]["avg_cost"] == pytest.approx(150.0)
+
+    # SELL 全量
+    sell = _submit_sell(repo, "sell-1", qty=20, px=120.0)
+    repo.record_fill(sell, 20, 120.0)
+
+    trades = repo.list_trades()
+    assert len(trades) == 1
+    t = trades[0]
+    # entry_px は avg_cost (150.0) で、単一 BUY の fill 平均ではない
+    assert t["entry_px"] == pytest.approx(150.0)
+    # pnl = (120 - 150) * 20 = -600
+    assert t["pnl_abs"] == pytest.approx(-600.0)
+
+
+def test_holding_seconds_not_inflated_by_9h(
+    repo: LedgerRepository,
+) -> None:
+    """holding_seconds が9時間 (32400s) インフレされていないことを検証する
+    (P2 修正: SQLite は +09:00 を正しくパースする)。"""
+    _seed_policy(repo)
+    buy_order = _submit_buy(repo, "buy-1", qty=10, px=100.0)
+    repo.record_fill(buy_order, 10, 100.0)
+    sell_order = _submit_sell(repo, "sell-1", qty=10, px=90.0)
+    repo.record_fill(sell_order, 10, 90.0)
+
+    trades = repo.list_trades()
+    assert len(trades) == 1
+    # テストは即座に実行されるため、holding_seconds は数秒程度のはず。
+    # 9時間 (32400s) インフレされていれば 32400+ になる。
+    assert trades[0]["holding_seconds"] < 60

@@ -205,3 +205,117 @@ def test_m5_unknown_improvement_raises(repo: LedgerRepository) -> None:
         repo.apply_safe_improvement(99999)
     with pytest.raises(ValueError):
         repo.rollback_improvement(99999)
+
+
+def test_delta_bypass_classified_as_dangerous_without_delta(
+    repo: LedgerRepository,
+) -> None:
+    """delta フィールドを省略して new_capital_share のみで大きな変更を
+    指定した場合、propose_improvement が実際の差分から dangerous と判定
+    することを検証する (P1 #4 修正)。"""
+    from trade_core.improve.contract import propose_improvement
+
+    _seed_active_policy(repo, "P1", version=1, capital_share=0.05)
+    # delta 省略、new_capital_share=0.5 (0.45 増分 → dangerous)
+    proposal = propose_improvement(
+        repo,
+        trade_date="2026-07-22",
+        changes={
+            "action": "capital_share_bump",
+            "policy_id": "P1",
+            "new_capital_share": 0.5,
+        },
+        analysis="large bump without delta",
+    )
+    assert proposal.change_class == "dangerous"
+
+
+def test_rollback_preserves_hypothesis_and_params(
+    repo: LedgerRepository,
+) -> None:
+    """rollback 後に元の hypothesis と params が復元されることを検証する
+    (P1 #5 修正)。"""
+    from trade_core.improve.contract import (
+        apply_improvement,
+        propose_improvement,
+        rollback_improvement,
+    )
+
+    _seed_active_policy(repo, "P1", version=1, capital_share=0.05)
+    # 元の hypothesis を確認
+    row = repo._conn.execute(
+        "SELECT hypothesis, params_json FROM policies "
+        "WHERE policy_id='P1' AND version=1"
+    ).fetchone()
+    original_hypothesis = str(row["hypothesis"])
+
+    # safe 提案を作成して適用
+    proposal = propose_improvement(
+        repo,
+        trade_date="2026-07-22",
+        changes={
+            "action": "capital_share_bump",
+            "policy_id": "P1",
+            "new_capital_share": 0.06,
+            "new_hypothesis": "modified hypothesis",
+            "delta": 0.01,
+        },
+        analysis="safe bump",
+    )
+    assert proposal.change_class == "safe"
+    apply_outcome = apply_improvement(repo, proposal.improvement_id)
+    assert apply_outcome.status == "applied"
+
+    # 新 version の hypothesis が変更されていることを確認
+    new_row = repo._conn.execute(
+        "SELECT hypothesis FROM policies WHERE policy_id='P1' AND version=2"
+    ).fetchone()
+    assert str(new_row["hypothesis"]) == "modified hypothesis"
+
+    # rollback
+    rollback_outcome = rollback_improvement(repo, proposal.improvement_id)
+    assert rollback_outcome.status == "rolled_back"
+
+    # 旧 version が active に戻り、hypothesis が復元されていることを確認
+    restored_row = repo._conn.execute(
+        "SELECT status, hypothesis FROM policies WHERE policy_id='P1' AND version=1"
+    ).fetchone()
+    assert restored_row["status"] == "active"
+    assert str(restored_row["hypothesis"]) == original_hypothesis
+
+
+def test_apply_rejects_stale_before_json(
+    repo: LedgerRepository,
+) -> None:
+    """old_version が既に active でない場合 (stale before)、apply が
+    拒否されることを検証する (P2 修正)。"""
+    _seed_active_policy(repo, "P1", version=1, capital_share=0.05)
+
+    # 1回目の improvement を作成して適用 (version 1 → 2)
+    proposal1_id = _make_safe_proposal(repo, new_cap=0.06)
+    assert repo.apply_safe_improvement(proposal1_id) == "applied"
+
+    # 2回目の improvement (before は version 1 を参照 = stale)
+    # before_json を手動で作って version 1 を参照させる
+    proposal2_id = repo.insert_safe_improvement_proposal(
+        analysis="stale proposal",
+        before_json={"policy_id": "P1", "version": 1, "capital_share": 0.05},
+        after_json={
+            "policy_id": "P1",
+            "version": 3,
+            "capital_share": 0.07,
+            "hypothesis": "third version",
+            "params": {},
+        },
+        change_class="safe",
+        trade_date="2026-07-22",
+    )
+    # version 1 は既に superseded なので stale_before で拒否される
+    result = repo.apply_safe_improvement(proposal2_id)
+    assert result == "stale_before"
+
+    # version 1 が superseded のままで active が重複していないことを確認
+    active_rows = repo._conn.execute(
+        "SELECT version FROM policies WHERE policy_id='P1' AND status='active'"
+    ).fetchall()
+    assert len(active_rows) == 1

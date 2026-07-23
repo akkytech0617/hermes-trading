@@ -863,24 +863,33 @@ class LedgerRepository:
 
         SELL intent が完全約定し、positions が closed へ遷移した瞬間に
         trades 行を作成する。起点 BUY intent は同 symbol かつ policy
-        帰属が一致する最も古い status='filled' の BUY とする。見つから
-        ない場合は market_flag を残し None を返す（trade は作らない）。
+        帰属が一致する最も古い status='filled' の BUY で、まだ trades
+        にペアリングされていないものとする。見つからない場合は
+        market_flag を残し None を返す（trade は作らない）。
+        entry_px は positions.avg_cost (全 BUY fill の加重平均) を優先する。
         """
+        _unpaired_filter = (
+            "AND intent_id NOT IN ("
+            "SELECT intent_id_open FROM trades "
+            "WHERE intent_id_open IS NOT NULL)"
+        )
         if close_policy_id is None:
             buy_row = self._conn.execute(
-                """SELECT intent_id, qty, limit_price, ts, trade_date
+                f"""SELECT intent_id, qty, limit_price, ts, trade_date
                    FROM intents
                    WHERE symbol=? AND side='BUY' AND status='filled'
                          AND policy_id IS NULL
+                         {_unpaired_filter}
                    ORDER BY ts ASC LIMIT 1""",
                 (close_symbol,),
             ).fetchone()
         else:
             buy_row = self._conn.execute(
-                """SELECT intent_id, qty, limit_price, ts, trade_date
+                f"""SELECT intent_id, qty, limit_price, ts, trade_date
                    FROM intents
                    WHERE symbol=? AND side='BUY' AND status='filled'
                          AND policy_id=? AND policy_version=?
+                         {_unpaired_filter}
                    ORDER BY ts ASC LIMIT 1""",
                 (close_symbol, close_policy_id, close_policy_version),
             ).fetchone()
@@ -904,34 +913,26 @@ class LedgerRepository:
             )
             return None
 
-        # 起点 BUY intent の加重平均 entry price を fills から算出する
-        avg_row = self._conn.execute(
-            """SELECT COALESCE(SUM(f.qty * f.px) / NULLIF(SUM(f.qty), 0), 0) AS avg_px,
-                      COALESCE(SUM(f.qty), 0) AS filled_qty
+        # entry_px は positions.avg_cost (全 BUY fill の加重平均) を優先し、
+        # fallback で単一 BUY intent の fill 平均を使う
+        pos_row = self._conn.execute(
+            "SELECT avg_cost, opened_at FROM positions WHERE symbol=?",
+            (close_symbol,),
+        ).fetchone()
+        if pos_row is not None and float(pos_row["avg_cost"]) > 0:
+            entry_px = float(pos_row["avg_cost"])
+        else:
+            # fallback: 起点 BUY intent の fills から加重平均を算出
+            fb_row = self._conn.execute(
+                """SELECT COALESCE(
+                       SUM(f.qty * f.px) / NULLIF(SUM(f.qty), 0), 0
+                   ) AS avg_px
                FROM fills f
                JOIN orders o ON o.id = f.order_id
                WHERE o.intent_id=? AND o.side='BUY'""",
-            (buy_row["intent_id"],),
-        ).fetchone()
-        if avg_row is None or avg_row["filled_qty"] == 0:
-            self._conn.execute(
-                """INSERT INTO market_flags (kind, severity, symbol, payload_json)
-                   VALUES (?, ?, ?, ?)""",
-                (
-                    "trade_origin_no_fills",
-                    "warning",
-                    close_symbol,
-                    json.dumps(
-                        {
-                            "open_intent_id": buy_row["intent_id"],
-                            "close_intent_id": close_intent_id,
-                        },
-                        sort_keys=True,
-                    ),
-                ),
-            )
-            return None
-        entry_px = float(avg_row["avg_px"])
+                (buy_row["intent_id"],),
+            ).fetchone()
+            entry_px = float(fb_row["avg_px"]) if fb_row else 0.0
 
         # クローズ側 fills の加重平均 exit price と実 qty
         close_row = self._conn.execute(
@@ -950,15 +951,12 @@ class LedgerRepository:
         pnl_abs = (exit_px - entry_px) * qty
         pnl_pct = (exit_px - entry_px) / entry_px * 100.0 if entry_px > 0 else 0.0
 
-        pos_row = self._conn.execute(
-            "SELECT opened_at FROM positions WHERE symbol=?",
-            (close_symbol,),
-        ).fetchone()
         opened_at_iso = pos_row["opened_at"] if pos_row else buy_row["ts"]
-        # '+09:00' オフセットの JST ISO を epoch 秒に直すため 9h シフト。
+        # SQLite は '+09:00' オフセットを正しくパースして UTC epoch を返すため、
+        # 追加の -9 hours シフトは不要 (二重補正を避ける)。
         hold_row = self._conn.execute(
             """SELECT CAST(strftime('%s','now') AS INTEGER) -
-                      CAST(strftime('%s', ?, '-9 hours') AS INTEGER) AS holding_seconds""",
+                      CAST(strftime('%s', ?) AS INTEGER) AS holding_seconds""",
             (str(opened_at_iso),),
         ).fetchone()
         holding_seconds = max(0, int(hold_row["holding_seconds"])) if hold_row else 0
@@ -1496,6 +1494,14 @@ class LedgerRepository:
 
         try:
             self._conn.execute("BEGIN IMMEDIATE")
+            # old_version が現在 active であることを検証 (stale before 防止)
+            active_check = self._conn.execute(
+                "SELECT status FROM policies WHERE policy_id=? AND version=?",
+                (policy_id, int(old_version)),
+            ).fetchone()
+            if active_check is None or active_check["status"] != "active":
+                self._conn.execute("ROLLBACK")
+                return "stale_before"
             # 旧 version を superseded に
             self._conn.execute(
                 """UPDATE policies SET status='superseded',

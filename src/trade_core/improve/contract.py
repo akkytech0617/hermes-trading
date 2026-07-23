@@ -6,6 +6,7 @@ WP7 で導入される Measure/Improve ループの核となる層。危険な�
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -95,6 +96,21 @@ def propose_improvement(
 
     change_class = classify_improvement_change(changes)
     before, after = _derive_before_after(repo, changes)
+    # classify_improvement_change が delta を省略した場合に safe に誤判定
+    # されるのを防ぐため、実際の capital_share 差分から delta を再計算して
+    # 再判定する (delta bypass 修正)
+    if (
+        changes
+        and changes.get("action") == "capital_share_bump"
+        and before.get("capital_share") is not None
+        and after.get("capital_share") is not None
+    ):
+        actual_delta = float(after["capital_share"]) - float(before["capital_share"])
+        if "delta" not in changes or abs(float(changes.get("delta", 0.0))) != abs(
+            actual_delta
+        ):
+            changes = {**changes, "delta": actual_delta}
+            change_class = classify_improvement_change(changes)
     apply_status = "awaiting_human" if change_class == "dangerous" else "pending"
     improvement_id = repo.insert_safe_improvement_proposal(
         analysis=analysis,
@@ -192,10 +208,23 @@ def _derive_before_after(
     if info is None:
         return {"policy_id": policy_id}, {"policy_id": policy_id}
     cur_version, cur_capital_share = info
+    # active policy 行から hypothesis と params_json を取得して
+    # before snapshot に含める (rollback 時の復元用)
+    policy_row = repo._conn.execute(  # type: ignore[attr-defined]
+        "SELECT hypothesis, params_json FROM policies "
+        "WHERE policy_id=? AND version=? AND status='active'",
+        (policy_id, cur_version),
+    ).fetchone()
     before = {
         "policy_id": policy_id,
         "version": cur_version,
         "capital_share": cur_capital_share,
+        "hypothesis": str(policy_row["hypothesis"]) if policy_row else "",
+        "params": (
+            json.loads(policy_row["params_json"] or "{}")
+            if policy_row and policy_row["params_json"]
+            else {}
+        ),
     }
     action = changes.get("action")
     if action == "capital_share_bump":
