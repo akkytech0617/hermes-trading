@@ -408,8 +408,10 @@ def _cmd_measure_run(args: argparse.Namespace) -> int:
         job_run_id = repo.start_job_run("measure", run_id)
         try:
             perfs = repo.compute_performance_for_day(trade_date)
-            # act_ok を再評価し、measure_ok を True/False に反映
+            # act_ok を再評価して loop_runs に書き込み、
+            # その後 measure_ok を act_ok の結果で設定する
             act_ok = repo.compute_act_ok(trade_date)
+            repo.update_loop_step(trade_date, "act_ok", bool(act_ok))
             note = f"act_ok={act_ok}, snapshots={len(perfs)}"
             repo.update_loop_step(
                 trade_date,

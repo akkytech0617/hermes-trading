@@ -18,8 +18,6 @@ from pathlib import Path
 
 import pytest
 
-pytestmark = pytest.mark.live
-
 _PROJECT_DIR = Path(__file__).resolve().parent.parent
 _VENV_PYTHON = str(
     Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3"
@@ -57,6 +55,7 @@ def _sqlite_query(sql: str) -> str:
     not os.environ.get("TRADE_CORE_LIVE_WP8"),
     reason="TRADE_CORE_LIVE_WP8 env var not set",
 )
+@pytest.mark.live
 class TestWP8Acceptance:
     """A1-A6 合格条件の検証 (実 OpenD SIM 環境必要)。"""
 
@@ -126,7 +125,6 @@ class TestWP8Acceptance:
         assert improvements is not None
 
 
-@pytest.mark.live
 class TestWP8RuntimeLifecycle:
     """runtime-start.sh / runtime-stop.sh の構造検証 (OpenD 不要)。"""
 

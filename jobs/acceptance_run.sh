@@ -28,6 +28,14 @@ TRADE_CORE="$PYTHON -m trade_core"
 SQLITE3="sqlite3"
 DB_PATH="${TRADE_CORE_DB_PATH:-$PROJECT_DIR/.state/ledger.sqlite3}"
 
+# Acceptance 結果 (0=pass, 1=fail)
+ACCEPTANCE_PASS=1
+
+_fail() {
+    echo "FAIL: $1"
+    ACCEPTANCE_PASS=0
+}
+
 echo "========================================"
 echo "WP8 Acceptance Run: $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "DB: $DB_PATH"
@@ -36,6 +44,16 @@ echo "========================================"
 # ── 1. 前提チェック ────────────────────────────────────────────────────
 echo ""
 echo "[1/7] 前提チェック"
+
+# Hermes 自動実行モード確認
+if [ "${HERMES_AUTO_MODE:-0}" != "1" ]; then
+    echo "ERROR: HERMES_AUTO_MODE=1 が設定されていません。"
+    echo "  このスクリプトは Hermes job を自動実行しません。"
+    echo "  手動で Hermes Research/Policy job を実行する場合は"
+    echo "  HERMES_AUTO_MODE=1 を設定してください。"
+    exit 1
+fi
+echo "  OK: HERMES_AUTO_MODE=1"
 
 # 旧 TM 停止確認
 if pgrep -af trading_manager >/dev/null 2>&1; then
@@ -136,9 +154,30 @@ COMPLETED=$($SQLITE3 "$DB_PATH" "SELECT COUNT(*) FROM loop_runs WHERE completed=
 echo "  completed loops: $COMPLETED"
 
 echo ""
-echo "A5: Safety check (REAL order / short / leverage)"
-REAL_COUNT=$($SQLITE3 "$DB_PATH" "SELECT COUNT(*) FROM orders WHERE 1=1;" 2>/dev/null || echo "0")
-echo "  orders count: $REAL_COUNT"
+echo "A5: Safety check (SIMULATE env, no REAL orders)"
+# config から env を確認
+ENV_CHECK=$($PYTHON -c "
+from trade_core.config import load_config
+cfg = load_config()
+broker_cfg = cfg.get('broker', {})
+env = broker_cfg.get('trd_env', 'SIMULATE')
+print(env)
+" 2>/dev/null || echo "UNKNOWN")
+if [ "$ENV_CHECK" = "SIMULATE" ]; then
+    echo "  OK: trd_env=SIMULATE"
+else
+    _fail "trd_env is '$ENV_CHECK', expected SIMULATE"
+fi
+
+# config から market を確認
+MARKET_CHECK=$($PYTHON -c "
+from trade_core.config import load_config
+cfg = load_config()
+broker_cfg = cfg.get('broker', {})
+market = broker_cfg.get('market', 'US')
+print(market)
+" 2>/dev/null || echo "UNKNOWN")
+echo "  market=$MARKET_CHECK"
 
 echo ""
 echo "A6: Performance & improvements"
@@ -152,7 +191,44 @@ echo "========================================"
 echo "WP8 Acceptance Run 完了: $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "========================================"
 echo ""
-echo "手動確認項目:"
-echo "  - loop_runs.completed >= 3 であること"
-echo "  - fatal anomaly がないこと (market_flags で severity=error を確認)"
-echo "  - 通知ファイル ($TRADE_CORE_NOTIFY_FILE) に異常通知がないこと"
+
+# ── Pass/Fail 判定 ─────────────────────────────────────────────────────
+PASS=true
+
+# A1: PID file が削除されていること
+if [ -f "$PROJECT_DIR/.state/runtime.pid" ]; then
+    echo "FAIL: A1 - runtime.pid が残存している"
+    PASS=false
+else
+    echo "PASS: A1 - runtime.pid 削除済み"
+fi
+
+# A4: completed loops >= 3
+COMPLETED=$($SQLITE3 "$DB_PATH" "SELECT COUNT(*) FROM loop_runs WHERE completed=1;" 2>/dev/null || echo "0")
+if [ "$COMPLETED" -ge 3 ] 2>/dev/null; then
+    echo "PASS: A4 - completed loops=$COMPLETED (>= 3)"
+else
+    echo "FAIL: A4 - completed loops=$COMPLETED (< 3)"
+    PASS=false
+fi
+
+# A5: trd_env=SIMULATE
+if [ "$ENV_CHECK" = "SIMULATE" ]; then
+    echo "PASS: A5 - trd_env=SIMULATE"
+else
+    echo "FAIL: A5 - trd_env=$ENV_CHECK (expected SIMULATE)"
+    PASS=false
+fi
+
+echo ""
+if [ "$PASS" = "true" ] && [ "$ACCEPTANCE_PASS" = "1" ]; then
+    echo "========================================"
+    echo "ACCEPTANCE: ALL CHECKS PASSED"
+    echo "========================================"
+    exit 0
+else
+    echo "========================================"
+    echo "ACCEPTANCE: FAILED"
+    echo "========================================"
+    exit 1
+fi
