@@ -156,7 +156,7 @@ class FakeBroker:
             if req.side == Side.BUY:
                 self._apply_internal_buy(sym, req.qty, price)
             else:
-                self._apply_internal_sell(sym, req.qty)
+                self._apply_internal_sell(sym, req.qty, price)
             self._orders[broker_order_id] = OrderStatus(
                 broker_order_id=broker_order_id,
                 status="filled",
@@ -217,7 +217,7 @@ class FakeBroker:
                             req.limit_price,
                         )
                     else:
-                        self._apply_internal_sell(req.symbol, req.qty)
+                        self._apply_internal_sell(req.symbol, req.qty, req.limit_price)
                     self._orders[broker_order_id] = OrderStatus(
                         broker_order_id=broker_order_id,
                         status="filled",
@@ -311,14 +311,14 @@ class FakeBroker:
             self._positions[symbol] = (qty, px)
         self._cash -= qty * px
 
-    def _apply_internal_sell(self, symbol: str, qty: int) -> None:
+    def _apply_internal_sell(self, symbol: str, qty: int, px: float) -> None:
         old_qty, old_avg = self._positions[symbol]
         new_qty = old_qty - qty
         if new_qty == 0:
             del self._positions[symbol]
         else:
             self._positions[symbol] = (new_qty, old_avg)
-        self._cash += qty * self._last_prices[symbol]
+        self._cash += qty * px
 
 
 __all__ = ["FakeBroker"]

@@ -378,3 +378,98 @@ class TestPlaceMarketish:
         )
         result = broker.place(req)
         assert result.broker_order_id == "ord-y"
+
+
+# ── Phase B fixes ──────────────────────────────────────────────────────
+
+
+class TestPlaceLimitNoQuoteFetch:
+    """B1: LIMIT 注文は quotes() を呼ばず、無効 quote でも拒否されない。"""
+
+    def test_limit_order_succeeds_without_valid_quote(self, tmp_path: Path):
+        """quote スクリプトが無効データを返しても LIMIT 注文は成功する。"""
+        root = tmp_path / "scripts"
+        # quote script は無効 (空 data)
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': []}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        _write_script(
+            root,
+            "trade/place_order.py",
+            "import json, sys\n"
+            "out = {'order_id': 'ord-lim-1', 'status': 'submitted'}\n"
+            "sys.stdout.write(json.dumps(out))\n",
+        )
+        broker = _make_broker(root)
+        req = PlaceOrderRequest(
+            symbol="US.AAPL",
+            side="BUY",
+            qty=5,
+            order_style="LIMIT",
+            limit_price=100.0,
+        )
+        # LIMIT なので quote チェックをスキップし、place_order.py が呼ばれる
+        result = broker.place(req)
+        assert result.broker_order_id == "ord-lim-1"
+
+    def test_marketish_still_requires_valid_quote(self, tmp_path: Path):
+        """MARKETISH 注文は無効 quote で FatalBrokerError を投げる (regression check)。"""
+        root = tmp_path / "scripts"
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': []}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        _write_script(
+            root,
+            "trade/place_order.py",
+            "import json, sys\n"
+            "out = {'order_id': 'ord-mkt-1', 'status': 'submitted'}\n"
+            "sys.stdout.write(json.dumps(out))\n",
+        )
+        broker = _make_broker(root)
+        req = PlaceOrderRequest(
+            symbol="US.AAPL",
+            side="BUY",
+            qty=5,
+            order_style="MARKETISH",
+        )
+        with pytest.raises(FatalBrokerError, match="No valid quote"):
+            broker.place(req)
+
+
+class TestRunScriptOSError:
+    """B2: _run_script が OSError (FileNotFoundError 等) を
+    FatalBrokerError に変換することを検証する。"""
+
+    def test_oserror_becomes_fatal_broker_error(self, tmp_path: Path):
+        """python_path が存在しない場合、OSError が FatalBrokerError になる。"""
+        root = tmp_path / "scripts"
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': [{'code': 'US.AAPL', 'last_price': 100.0}]}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        broker = OpenDBroker(
+            config={
+                "broker": {
+                    "opend_scripts_dir": str(root),
+                    "opend_host": "127.0.0.1",
+                    "opend_port": 11111,
+                    "market": "US",
+                    "marketish_slip": 0.005,
+                },
+                "python_path": "/nonexistent/python-binary",
+            },
+            script_timeout=10.0,
+        )
+        with pytest.raises(FatalBrokerError, match="cannot execute"):
+            broker.quotes(["US.AAPL"])

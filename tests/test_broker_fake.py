@@ -345,3 +345,53 @@ class TestFakeCancelAndStatus:
         assert len(positions) == 1
         assert positions[0].qty == 3
         assert positions[0].avg_cost == pytest.approx((180.0 + 110.0) / 3.0)
+
+
+# ── Phase B fixes ──────────────────────────────────────────────────────
+
+
+class TestFakeBrokerSellCashAtFillPrice:
+    """B3: SELL 時の cash クレジットが fill 価格で行われることを検証する。"""
+
+    def test_sell_cash_matches_fill_price_not_last_price(self):
+        """LIMIT SELL @120 で fill した場合、cash は qty*120 でなく
+        qty*last_price で増加する問題を検証する (P1 B3 修正)。"""
+        fb = FakeBroker(
+            last_prices={"US.AAPL": 100.0},
+            initial_cash=10000.0,
+            initial_positions={"US.AAPL": (10, 100.0)},
+        )
+        # LIMIT SELL 10株 @120 (last=100 なので price <= last ではないが、
+        # MARKETISH で SELL すると slippage 適済み price で即時 fill)
+        # 代わりに last を 130 にして LIMIT SELL @120 が即時 fill するようにする
+        fb.set_last_price("US.AAPL", 130.0)
+        req = PlaceOrderRequest(
+            symbol="US.AAPL",
+            side="SELL",
+            qty=10,
+            order_style="LIMIT",
+            limit_price=120.0,
+        )
+        fb.place(req)
+        # cash は 10000 + 10*120 = 11200 になるべき (10*100 ではない)
+        assert fb.cash() == pytest.approx(10000.0 + 10 * 120.0)
+
+    def test_sell_cash_matches_marketish_fill_price(self):
+        """MARKETISH SELL の場合、cash は slippage 適用後の price で
+        クレジットされることを検証する。"""
+        fb = FakeBroker(
+            last_prices={"US.AAPL": 100.0},
+            initial_cash=5000.0,
+            initial_positions={"US.AAPL": (10, 100.0)},
+            slip=0.01,
+        )
+        req = PlaceOrderRequest(
+            symbol="US.AAPL",
+            side="SELL",
+            qty=10,
+            order_style="MARKETISH",
+        )
+        fb.place(req)
+        # MARKETISH SELL price = 100 * (1 - 0.01) = 99.0
+        # cash = 5000 + 10 * 99 = 5990
+        assert fb.cash() == pytest.approx(5000.0 + 10 * 99.0)

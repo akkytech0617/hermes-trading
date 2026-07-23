@@ -166,14 +166,13 @@ class OpenDBroker:
 
     def place(self, req: PlaceOrderRequest) -> PlaceOrderResult:
         sym = normalize_symbol(req.symbol)
-        last_quotes = self.quotes([sym])
-        last = last_quotes[sym].last
-        if last_quotes[sym].invalid:
-            raise FatalBrokerError(
-                f"No valid quote for {sym}; cannot determine MARKETISH price"
-            )
-
         if req.order_style == OrderStyle.MARKETISH:
+            last_quotes = self.quotes([sym])
+            if last_quotes[sym].invalid:
+                raise FatalBrokerError(
+                    f"No valid quote for {sym}; cannot determine MARKETISH price"
+                )
+            last = last_quotes[sym].last
             if req.side == Side.BUY:
                 price = last * (1.0 + self._slip)
             else:
@@ -404,18 +403,23 @@ class OpenDBroker:
 
         インスタンスの ``_opend_scripts_dir`` と ``_python_path`` を優先し、
         module-level の fallback は使わない。
+        OSError (FileNotFoundError, PermissionError) は FatalBrokerError に
+        変換して BrokerError 契約を維持する。
         """
-        script_path = str(
-            Path(self._opend_scripts_dir) / script
-            if self._opend_scripts_dir
-            else OPEND_SCRIPTS_DIR / script
-        )
-        return subprocess.run(
-            [self._python_path, script_path, *argv],
-            capture_output=True,
-            text=True,
-            timeout=self._script_timeout,
-        )
+        script_path = str(Path(self._opend_scripts_dir) / script)
+        try:
+            return subprocess.run(
+                [self._python_path, script_path, *argv],
+                capture_output=True,
+                text=True,
+                timeout=self._script_timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise  # 呼び出し側が TransientBrokerError に変換
+        except OSError as e:
+            raise FatalBrokerError(
+                f"cannot execute {script} via {self._python_path}: {e}"
+            ) from e
 
     @staticmethod
     def _parse_json(stdout: str, source: str) -> dict[str, Any]:
