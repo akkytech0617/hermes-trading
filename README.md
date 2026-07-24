@@ -2,7 +2,7 @@
 
 Autonomous SIMULATE trading core for Hermes Agent.
 
-**Status:** WP8 complete. WP8.5 in progress (無人ループ完成・docs整理). 409 tests green, 5 live-marker deselected.
+**Status:** WP8.5 complete (無人ループ完成・docs整理). 441 tests green, 11 live-marker deselected. 次: `jobs/cutover_prompt.md` で稼働切替 → フェーズ1合格判定 → WP9.
 
 ## Design docs (start here)
 
@@ -12,7 +12,7 @@ Key living docs:
 
 1. [`docs/DATA_CONTRACT.md`](docs/DATA_CONTRACT.md) — data contract, schemas, JSON specs (authoritative)
 2. [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — operations, CLI reference, troubleshooting
-3. [`docs/03-implementation-playbook.md`](docs/03-implementation-playbook.md) — WP8.5 (in progress) + WP9 (not started)
+3. [`docs/03-implementation-playbook.md`](docs/03-implementation-playbook.md) — WP8.5 (done) + WP9 (not started)
 4. [`docs/04-reuse-migration-playbook.md`](docs/04-reuse-migration-playbook.md) — un-executed migration recipes (RM-05/10/13/14)
 
 Design history (frozen, reference only): [`docs/history/`](docs/history/)
@@ -96,5 +96,5 @@ Full usage, examples, and SQLite verification queries: see [`docs/RUNBOOK.md`](d
 
 ## Next step
 
-Execute **WP8.5** — see [`docs/03-implementation-playbook.md`](docs/03-implementation-playbook.md) (無人ループ完成・フィードバックループを閉じる).
+Execute **稼働切替** — see [`jobs/cutover_prompt.md`](jobs/cutover_prompt.md) (Hermes 対話セッションで実行). WP8.5 完了後、3 ループ完走でフェーズ1合格.
 WP0–WP8 are complete.
