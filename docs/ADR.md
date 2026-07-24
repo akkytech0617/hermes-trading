@@ -1,6 +1,6 @@
 # Architecture Decision Records (ADR)
 
-Source: `docs/02-architecture-decisions-and-detailed-design.md` Part A.
+Source: `docs/history/02-architecture-decisions-and-detailed-design.md` Part A.
 Contradiction priority: requirements > minimal design > ADR D1-D10 > playbook DoD.
 
 ## Decision Summary

@@ -1,6 +1,6 @@
 # Data Contract
 
-Source: `docs/02-architecture-decisions-and-detailed-design.md` Part C (C3, C4).
+Source: `docs/history/02-architecture-decisions-and-detailed-design.md` Part C (C3, C4).
 This file will be expanded as each WP implements its tables.
 
 ## DB Path Resolution (WP6)

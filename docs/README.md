@@ -1,29 +1,32 @@
 # trade-core documentation
 
-実装・設計の正本はこのディレクトリです（設計議論の写しを含む）。
+実装・設計の正本はこのディレクトリです。現行仕様（living docs）と凍結履歴（history）に分離されています。
 
-## 必読順（実装AI向け）
+## 必読順（現行仕様・実装AI向け）
 
 | Order | File | Content |
 |------:|------|---------|
-| 0 | [00-requirements.md](00-requirements.md) | 要件定義 v0.3 |
-| 1 | [01-minimal-design.md](01-minimal-design.md) | 最小設計図 |
-| 2 | [02-architecture-decisions-and-detailed-design.md](02-architecture-decisions-and-detailed-design.md) | 方式決定・流用・詳細設計 |
-| 3 | [03-implementation-playbook.md](03-implementation-playbook.md) | **実装手順書（WP0–8）** ← 実装はこれに従う |
-| 4 | [04-reuse-migration-playbook.md](04-reuse-migration-playbook.md) | **既存部品の移植レシピ（RM-01–15）** ← 流用時は必読 |
+| 0 | [DATA_CONTRACT.md](DATA_CONTRACT.md) | データ契約・スキーマ・JSON 仕様（正本） |
+| 1 | [RUNBOOK.md](RUNBOOK.md) | 運用手順・CLI リファレンス・障害対応 |
+| 2 | [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | WP 進捗 |
+| 3 | [03-implementation-playbook.md](03-implementation-playbook.md) | 実装手順書（スリム版: WP8.5 進行中 + WP9 未実行） |
+| 4 | [04-reuse-migration-playbook.md](04-reuse-migration-playbook.md) | 移植レシピ（スリム版: 未実行 RM-05/10/13/14 のみ） |
+| 5 | [ADR.md](ADR.md) | 方式決定記録 |
+| 6 | [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) | 実装中の未決・解決履歴 |
 
-## 参考
+## History（凍結された設計履歴）
+
+以下の文書は `history/` に凍結済みです。設計経緯の参照用にのみ使用し、現行仕様の判断基準にはしないでください。
 
 | File | Content |
 |------|---------|
-| [background-feedback-loop-review-legacy-system.md](background-feedback-loop-review-legacy-system.md) | 旧システムのフィードバックループ断絶レビュー（背景） |
-| [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) | WP進捗 |
-| [OPEN_QUESTIONS.md](OPEN_QUESTIONS.md) | 実装中の未決 |
-
-## 原本との関係
-
-初回コピー元: `~/.hermes/plans/2026-07-09-*.md`  
-以降はこのリポジトリの `docs/` を編集してよい。plans 側は履歴用に残っている場合がある。
+| [history/00-requirements.md](history/00-requirements.md) | 要件定義 v0.3（凍結） |
+| [history/01-minimal-design.md](history/01-minimal-design.md) | 最小設計図 v0.1（凍結） |
+| [history/02-architecture-decisions-and-detailed-design.md](history/02-architecture-decisions-and-detailed-design.md) | 方式決定・流用整理・詳細設計 v0.1（凍結） |
+| [history/03-implementation-playbook.md](history/03-implementation-playbook.md) | 実装手順書全文 WP0–WP9（凍結、実行済み手順の全文はここを参照） |
+| [history/04-reuse-migration-playbook.md](history/04-reuse-migration-playbook.md) | 流用・移植プレイブック全文 RM-01–RM-15（凍結、実行済みレシピの全文はここを参照） |
+| [history/background-feedback-loop-review-legacy-system.md](history/background-feedback-loop-review-legacy-system.md) | 旧システムフィードバックループ断絶レビュー（凍結） |
+| [history/review_comment/](history/review_comment/) | 7/10 ユーザーレビュー・リポジトリレビュー（凍結） |
 
 ## 旧システム
 

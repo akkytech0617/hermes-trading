@@ -1,3 +1,6 @@
+> **凍結文書（2026-07-24 凍結）**
+> この旧システムフィードバックループレビューは凍結された設計履歴です。現行仕様の正本は `docs/DATA_CONTRACT.md`・`docs/RUNBOOK.md`・実装コードを参照。以後更新しない。
+
 # 自動取引フィードバックループ再レビュー（2026-07-09）
 
 調査範囲: hermes-moomoo-trading（~/.hermes/scripts/trading）、Journal、TMログ、プロンプト、スキル。

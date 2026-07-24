@@ -241,7 +241,7 @@ core session 外（06:00-21:00 JST）は None になり exit 1 になるため�
 `YYYY-MM-DD` を指定すること。
 
 Full CLI (force-close, stop, approve, rollback, backup/restore, diagnostics)
-will be added in WP7 and WP9.
+will be added in WP9.
 `pause` / `resume` / `runtime once` / `intent add` commands are not provided.
 
 ### Measure / Improve CLI (WP7)
