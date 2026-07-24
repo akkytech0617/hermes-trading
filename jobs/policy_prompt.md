@@ -23,6 +23,12 @@ trade-core context policy --trade-date AUTO
 
 判断根拠は reason_code に簡潔に記載する。
 
+**HOLD 必須契約**: 取引不要と判断した場合は `intents` 配列を空にしてもよいが、
+その場合でも必ず各 active policy について `holds` 配列に HOLD レコードを書くこと。
+`intents` にも `holds` にも一件も書かない run は契約違反であり、
+`loop_runs.decide_ok` が立たない (Decide step は「≥1 intent OR ≥1 hold」で完了扱い)。
+どの policy も BUY/SELL しない日は全 policy 分の HOLD を必ず記録すること。
+
 ### 3. Intents 書き込み
 判断結果を以下の JSON schema に従い intents.json に書き出す:
 ```json
@@ -63,6 +69,9 @@ trade-core intents write --file intents.json
 sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT intent_id, symbol, side, qty, status FROM intents WHERE trade_date='<D>'"
 sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT * FROM hold_decisions WHERE trade_date='<D>'"
 ```
+- HOLD 必須契約の確認: intents 0 件の日は hold_decisions に全 active policy 分が
+  記録されていることを確認する。どちらも 0 件の場合は契約違合なので
+  ただちに `trade-core intents write` を HOLD 付きで再実行すること。
 
 ### 5. 失敗時の扱い
 - exit code が 0 以外の場合、エラーメッセージを確認し再試行または報告する

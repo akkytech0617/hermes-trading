@@ -43,6 +43,25 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 - measure_ok=true / act_ok 同値のときは loop_runs の一貫性が次の Improve
   job を待たずとも満たせる状態。失敗時は原因をログに残す。
 
+### 5. 異常レポート (Slack 配信前に必ず実行)
+本日の異常を収集し、最終応答 (Slack 配信) の冒頭に目立つように掲載する。
+trade-core は異常を `market_flags` テーブル (severity=error: runtime_cycle_failed,
+reconcile_drift など) と NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
+
+```bash
+# 本日分の error 異常を market_flags から取得 (ts は JST ISO)
+sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
+  "SELECT kind, severity, symbol, payload_json, ts FROM market_flags
+   WHERE severity='error' AND ts LIKE '<D>T%' ORDER BY id DESC"
+
+# notify.jsonl の本日分 (error 行) を読む
+grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/dev/null | tail -20
+```
+
+- 異常があれば種別・発生時刻・概要を最終応答にまとめる。
+- 異常がない場合は「異常なし」と簡潔に明記する。
+- このステップを省略してはならない (異常の見逃しを防ぐため)。
+
 ## 禁止事項
 - Broker / OpenD への直接アクセス
 - performance_snapshots への直接 SQL 書き込み (CLI 経由のみ)

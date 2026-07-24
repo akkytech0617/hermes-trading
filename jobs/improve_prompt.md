@@ -38,10 +38,18 @@ trade-core context policy --trade-date <D>
   即時適用を試みると exit 2 で skipped_non_safe が返る。
 
 ### 3. Safe Proposal の適用
-```bash
-trade-core improve apply --proposal-id <id>
-```
-exit 0 で applied / exit 2 で dangerous。
+`improve propose` の戻り (結果 JSON の `change_class` / `apply_status`) で分岐する:
+
+- `change_class=safe` の場合: ただちに適用する。
+  ```bash
+  trade-core improve apply --proposal-id <id>
+  ```
+  exit 0 で `applied`。`improve_ok=1` は本 step で自動的に立つ。
+- `change_class=dangerous` (または `improve apply` が exit 2 / `awaiting_human` を返した)
+  の場合: **適用してはならない**。`awaiting_human` のまま Ledger に残す。
+  最終応答 (Slack 配信) に「要承認: dangerous 提案 <id> が awaiting_human にある」旨を
+  明記し人間の承認を待つこと (WP9 の operations CLI で承認する)。
+- `no_change` 提案の場合: 適用不要。`improve_ok=1` は propose で自動的に立つ。
 
 ### 4. Rollback (任意)
 applied の safe を取り消したいとき:
@@ -63,6 +71,25 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
   WP8 の実運用では FileNotifier や SlackNotifier に切り替える (将来拡張)。
 - 1 step 完了 → `loop_runs.improve_ok=1`、 5 step 全 True で
   `loop_runs.completed=1` が自動再計算される。
+
+### 7. 異常レポート (Slack 配信前に必ず実行)
+本日の異常を収集し、最終応答 (Slack 配信) の冒頭に目立つように掲載する。
+trade-core は異常を `market_flags` テーブル (severity=error: runtime_cycle_failed,
+reconcile_drift など) と NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
+
+```bash
+# 本日分の error 異常を market_flags から取得 (ts は JST ISO)
+sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
+  "SELECT kind, severity, symbol, payload_json, ts FROM market_flags
+   WHERE severity='error' AND ts LIKE '<D>T%' ORDER BY id DESC"
+
+# notify.jsonl の本日分 (error 行) を読む
+grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/dev/null | tail -20
+```
+
+- 異常があれば種別・発生時刻・概要を最終応答にまとめる。
+- 異常がない場合は「異常なし」と簡潔に明記する。
+- このステップを省略してはならない (異常の見逃しを防ぐため)。
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

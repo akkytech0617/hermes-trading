@@ -209,6 +209,17 @@ trade-core reconcile check
 # 出力: ledger_positions, broker_positions, drift_symbols, drift_count
 ```
 
+### 稼働切替 (Cutover)
+
+旧 trading_manager 系 (Hermes cron `trd:*`) から trade-core (`tc:*` ジョブ + システム
+crontab) への本番切替手順は `jobs/cutover_prompt.md` に集約している。同プロンプトは
+Hermes が対話セッションで実行する (cron セッションからは `hermes cron create` がブロック
+されるため対話セッションが必須)。手順は 6 ステップ: (1) `trd:*` 7 件の pause、
+(2) `tc:research/tc:policy/tc:measure/tc:improve` の `hermes cron create`、
+(3) `jobs/crontab.txt` の crontab へのマージ (既存エントリ保持)、(4) OpenD 起動・
+reconcile・初期シード投入、(5) 初日検証と `loop_runs.completed >= 3` 合格判定、
+(6) ロールバック。詳細・各ステップの検証コマンドは `jobs/cutover_prompt.md` を参照のこと。
+
 ## CLI Commands (current)
 
 ### Runtime (WP5)
