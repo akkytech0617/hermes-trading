@@ -113,6 +113,12 @@ class LedgerRepository:
             "SELECT * FROM policies WHERE status = 'active' ORDER BY policy_id, version"
         ).fetchall()
 
+    def list_policies(self) -> list[sqlite3.Row]:
+        """全ポリシーを (policy_id, version) 順で返す。"""
+        return self._conn.execute(
+            "SELECT * FROM policies ORDER BY policy_id, version"
+        ).fetchall()
+
     def get_policy_capital_share(
         self,
         policy_id: str | None,
@@ -154,6 +160,10 @@ class LedgerRepository:
         return self._conn.execute(
             "SELECT * FROM universe WHERE status = 'active' ORDER BY symbol"
         ).fetchall()
+
+    def list_universe(self) -> list[sqlite3.Row]:
+        """全ユニバース銘柄を symbol 順で返す。"""
+        return self._conn.execute("SELECT * FROM universe ORDER BY symbol").fetchall()
 
     # ── 観測データ ─────────────────────────────────────────────────────────
 

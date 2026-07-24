@@ -278,6 +278,36 @@ trade-core improve rollback --improvement-id N
 `--trade-date AUTO` は `current_trade_date(now_jst())` で解決する。 core session
 外（06:00-21:00 JST）は None になり exit 1、 明示 `YYYY-MM-DD` で回避する。
 
+### ブートストラップ（初期シード投入）
+
+`policies` / `universe` テーブルは空の状態では BUY インテントが
+"symbol not in universe" / "policy not active" で全てスキップされる。
+初期シードは cutover 時に 1 回だけ投入する。
+
+```bash
+# 1. policy 初期シード投入（config/seed/initial_policy.json）
+trade-core policy upsert --file config/seed/initial_policy.json
+
+# 2. universe 初期シード投入（config/seed/initial_universe.json）
+# セクター ETF
+trade-core universe add --kind sector_etf XLK XLF XLE XLV XLI
+# 大型株
+trade-core universe add --kind stock AAPL MSFT NVDA AMZN GOOGL
+
+# 3. 投入確認
+trade-core policy list
+trade-core universe list
+trade-core context policy --trade-date AUTO
+```
+
+投入後の確認ポイント:
+- `policy list` で `p1` version `1` が `active` であること
+- `universe list` で 10 銘柄が `active` であること
+- `context policy` で `active_policies` と `open_slots` が表示されること
+
+これは one-time step である。以降の policy 更新は `improve apply`、
+universe 変更は `universe add` / `universe remove` で運用する。
+
 ### SQLite verification (WP6 + WP7)
 
 ```bash

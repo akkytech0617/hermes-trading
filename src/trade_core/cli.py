@@ -14,6 +14,10 @@ from typing import Any
 
 from . import __version__
 
+# ポリシー / ユニバース管理で許可する status 値（DB スキーマ準拠）
+_POLICY_STATUSES = {"proposed", "active", "paused", "rejected", "superseded"}
+_UNIVERSE_STATUSES = {"active", "blocked"}
+
 
 def _cmd_version() -> int:
     print(__version__)
@@ -204,6 +208,261 @@ def _load_payload(path: str) -> dict[str, Any]:
 def _rows_to_dicts(rows: Any) -> list[dict[str, Any]]:
     """sqlite3.Row のリストを dict のリストに変換する。"""
     return [dict(row) for row in rows]
+
+
+# ── policy サブコマンド ───────────────────────────────────────────────
+
+
+def _cmd_policy_upsert(args: argparse.Namespace) -> int:
+    """policy を upsert する。"""
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    file_data: dict[str, Any] = {}
+    if args.file is not None:
+        try:
+            file_data = _load_payload(args.file)
+        except (json.JSONDecodeError, OSError) as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+
+    policy_id = args.policy_id or file_data.get("policy_id")
+    version = (
+        args.policy_version
+        if args.policy_version is not None
+        else file_data.get("version")
+    )
+    status = args.status or file_data.get("status")
+    hypothesis = args.hypothesis if args.hypothesis else file_data.get("hypothesis", "")
+    capital_share = (
+        args.capital_share
+        if args.capital_share is not None
+        else file_data.get("capital_share", 0.0)
+    )
+    parent_version = (
+        args.parent_version
+        if args.parent_version is not None
+        else file_data.get("parent_version")
+    )
+
+    if policy_id is None or version is None or status is None:
+        print(
+            json.dumps(
+                {
+                    "error": "policy_id, version, status are required "
+                    "(via args or --file)"
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    if status not in _POLICY_STATUSES:
+        print(
+            json.dumps(
+                {
+                    "error": f"invalid status: {status!r}; "
+                    f"must be one of {sorted(_POLICY_STATUSES)}"
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    params: dict[str, Any]
+    if args.params is not None and args.params_file is not None:
+        print(
+            json.dumps({"error": "--params and --params-file are mutually exclusive"}),
+            file=sys.stderr,
+        )
+        return 1
+    if args.params_file is not None:
+        try:
+            params = _load_payload(args.params_file)
+        except (json.JSONDecodeError, OSError) as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    elif args.params is not None:
+        try:
+            params = json.loads(args.params)
+        except json.JSONDecodeError as e:
+            print(json.dumps({"error": str(e)}), file=sys.stderr)
+            return 1
+    else:
+        params = file_data.get("params", {})
+        if not isinstance(params, dict):
+            params = {}
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        repo.upsert_policy(
+            policy_id=policy_id,
+            version=int(version),
+            status=status,
+            hypothesis=hypothesis or "",
+            params_json=json.dumps(params, sort_keys=True),
+            capital_share=float(capital_share),
+            parent_version=int(parent_version) if parent_version is not None else None,
+        )
+        print(
+            json.dumps(
+                {
+                    "policy_id": policy_id,
+                    "version": int(version),
+                    "status": status,
+                    "capital_share": float(capital_share),
+                },
+                indent=2,
+            )
+        )
+        return 0
+    finally:
+        conn.close()
+
+
+def _cmd_policy_list(args: argparse.Namespace) -> int:
+    """全ポリシーを JSON リストで返す。"""
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        policies = _rows_to_dicts(repo.list_policies())
+        print(json.dumps({"policies": policies}, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
+
+
+# ── universe サブコマンド ─────────────────────────────────────────────
+
+
+def _cmd_universe_add(args: argparse.Namespace) -> int:
+    """ユニバースに銘柄を追加する。ブロックリスト銘柄は拒否する。"""
+    from trade_core.config import load_blocklist, load_config
+    from trade_core.domain import normalize_symbol, ticker_root
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    if args.status not in _UNIVERSE_STATUSES:
+        print(
+            json.dumps(
+                {
+                    "error": f"invalid status: {args.status!r}; "
+                    f"must be one of {sorted(_UNIVERSE_STATUSES)}"
+                }
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    blocklist = load_blocklist()
+    normalized: list[str] = []
+    for raw in args.symbols:
+        try:
+            sym = normalize_symbol(raw)
+        except ValueError as e:
+            print(
+                json.dumps({"error": f"invalid symbol {raw!r}: {e}"}),
+                file=sys.stderr,
+            )
+            return 1
+        if ticker_root(sym) in blocklist:
+            print(
+                json.dumps(
+                    {
+                        "error": f"symbol {sym} is in the blocklist",
+                        "symbol": sym,
+                    }
+                ),
+                file=sys.stderr,
+            )
+            return 1
+        normalized.append(sym)
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        for sym in normalized:
+            repo.upsert_universe_symbol(
+                symbol=sym,
+                kind=args.kind,
+                status=args.status,
+                reason=args.reason or "",
+                added_by=args.added_by or "cli",
+            )
+        print(
+            json.dumps(
+                {
+                    "added": normalized,
+                    "kind": args.kind,
+                    "status": args.status,
+                },
+                indent=2,
+            )
+        )
+        return 0
+    finally:
+        conn.close()
+
+
+def _cmd_universe_remove(args: argparse.Namespace) -> int:
+    """ユニバース銘柄を blocked に遷移して監査履歴を残す。"""
+    from trade_core.config import load_config
+    from trade_core.domain import normalize_symbol
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    try:
+        sym = normalize_symbol(args.symbol)
+    except ValueError as e:
+        print(
+            json.dumps({"error": f"invalid symbol {args.symbol!r}: {e}"}),
+            file=sys.stderr,
+        )
+        return 1
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        repo.upsert_universe_symbol(
+            symbol=sym,
+            kind=args.kind or "stock",
+            status="blocked",
+            reason=args.reason or "cli_remove",
+            added_by=args.added_by or "cli",
+        )
+        print(json.dumps({"removed": sym, "status": "blocked"}, indent=2))
+        return 0
+    finally:
+        conn.close()
+
+
+def _cmd_universe_list(args: argparse.Namespace) -> int:
+    """全ユニバース銘柄を JSON リストで返す。protected は出力しない。"""
+    from trade_core.config import load_config
+    from trade_core.ledger.db import get_connection
+    from trade_core.ledger.repository import LedgerRepository
+
+    cfg = load_config()
+    conn = get_connection(cfg["ledger"]["db_path"])
+    try:
+        repo = LedgerRepository(conn)
+        rows = _rows_to_dicts(repo.list_universe())
+        for row in rows:
+            row.pop("protected", None)
+        print(json.dumps({"universe": rows}, indent=2, default=str))
+        return 0
+    finally:
+        conn.close()
 
 
 # ── context サブコマンド ──────────────────────────────────────────────
@@ -645,6 +904,107 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="Compare broker positions vs ledger positions (pre-flight check)"
     )
     sub_reconcile_check.set_defaults(func=_cmd_reconcile_check)
+
+    # policy サブコマンド群（WP8.5-B）
+    sub_policy = sub.add_parser("policy", help="Policy management")
+    sub_policy_sub = sub_policy.add_subparsers(dest="policy_command")
+
+    sub_policy_upsert = sub_policy_sub.add_parser(
+        "upsert", help="Upsert a policy version"
+    )
+    sub_policy_upsert.add_argument(
+        "--file",
+        default=None,
+        help="JSON file containing full policy fields (individual args override)",
+    )
+    sub_policy_upsert.add_argument("--policy-id", default=None, help="Policy ID")
+    sub_policy_upsert.add_argument(
+        "--policy-version",
+        default=None,
+        type=int,
+        dest="policy_version",
+        help="Policy version",
+    )
+    sub_policy_upsert.add_argument(
+        "--status",
+        default=None,
+        help="Policy status (proposed|active|paused|rejected|superseded)",
+    )
+    sub_policy_upsert.add_argument(
+        "--hypothesis", default="", help="Policy hypothesis text"
+    )
+    sub_policy_upsert.add_argument(
+        "--params",
+        default=None,
+        help="JSON parameters string (mutually exclusive with --params-file)",
+    )
+    sub_policy_upsert.add_argument(
+        "--params-file",
+        default=None,
+        help="JSON parameters file path (mutually exclusive with --params)",
+    )
+    sub_policy_upsert.add_argument(
+        "--capital-share",
+        default=None,
+        type=float,
+        help="Capital share allocation",
+    )
+    sub_policy_upsert.add_argument(
+        "--parent-version",
+        default=None,
+        type=int,
+        help="Parent policy version",
+    )
+    sub_policy_upsert.set_defaults(func=_cmd_policy_upsert)
+
+    sub_policy_list = sub_policy_sub.add_parser("list", help="List all policy versions")
+    sub_policy_list.set_defaults(func=_cmd_policy_list)
+
+    # universe サブコマンド群（WP8.5-B）
+    sub_universe = sub.add_parser("universe", help="Universe symbol management")
+    sub_universe_sub = sub_universe.add_subparsers(dest="universe_command")
+
+    sub_universe_add = sub_universe_sub.add_parser(
+        "add", help="Add symbols to the universe"
+    )
+    sub_universe_add.add_argument(
+        "symbols",
+        nargs="+",
+        help="Symbols to add (e.g. AAPL US.AAPL)",
+    )
+    sub_universe_add.add_argument(
+        "--kind", default="stock", help="Symbol kind (stock|sector_etf)"
+    )
+    sub_universe_add.add_argument(
+        "--status", default="active", help="Symbol status (active|blocked)"
+    )
+    sub_universe_add.add_argument("--reason", default="", help="Reason for adding")
+    sub_universe_add.add_argument(
+        "--added-by", default="cli", help="Who/what added the symbol"
+    )
+    sub_universe_add.set_defaults(func=_cmd_universe_add)
+
+    sub_universe_remove = sub_universe_sub.add_parser(
+        "remove", help="Remove a symbol from the active universe"
+    )
+    sub_universe_remove.add_argument(
+        "symbol", help="Symbol to remove (e.g. AAPL US.AAPL)"
+    )
+    sub_universe_remove.add_argument(
+        "--kind", default="stock", help="Symbol kind (stock|sector_etf)"
+    )
+    sub_universe_remove.add_argument(
+        "--reason", default="cli_remove", help="Reason for removal"
+    )
+    sub_universe_remove.add_argument(
+        "--added-by", default="cli", help="Who/what removed the symbol"
+    )
+    sub_universe_remove.set_defaults(func=_cmd_universe_remove)
+
+    sub_universe_list = sub_universe_sub.add_parser(
+        "list", help="List all universe symbols"
+    )
+    sub_universe_list.set_defaults(func=_cmd_universe_list)
 
     # context サブコマンド群
     sub_context = sub.add_parser("context", help="Context retrieval for job prompts")

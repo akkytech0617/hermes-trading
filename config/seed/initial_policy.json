@@ -1,0 +1,9 @@
+{
+  "_comment": "これは初期ポリシーシード案（未投入）。投入は trade-core policy upsert により行う。",
+  "policy_id": "p1",
+  "version": 1,
+  "status": "active",
+  "capital_share": 1.0,
+  "hypothesis": "フェーズ1: 米国大型株・セクターETFを対象とした、相対的な強さ（momentum）と短期トレンドに基づくスイング取引。エントリーは流動性の高い銘柄に絞り、AI判断による利確・損切りシグナルで退出する。ポジション数・1取引リスク上限・ハードフロアはシステム側で強制される。",
+  "params": {}
+}

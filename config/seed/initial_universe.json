@@ -1,0 +1,15 @@
+{
+  "_comment": "これは初期ユニバースシード案（未投入）。投入は trade-core universe add --kind <kind> により行う。",
+  "symbols": [
+    {"symbol": "XLK", "kind": "sector_etf"},
+    {"symbol": "XLF", "kind": "sector_etf"},
+    {"symbol": "XLE", "kind": "sector_etf"},
+    {"symbol": "XLV", "kind": "sector_etf"},
+    {"symbol": "XLI", "kind": "sector_etf"},
+    {"symbol": "AAPL", "kind": "stock"},
+    {"symbol": "MSFT", "kind": "stock"},
+    {"symbol": "NVDA", "kind": "stock"},
+    {"symbol": "AMZN", "kind": "stock"},
+    {"symbol": "GOOGL", "kind": "stock"}
+  ]
+}
