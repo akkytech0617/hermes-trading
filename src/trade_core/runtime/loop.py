@@ -24,7 +24,7 @@ from trade_core.runtime.queue_drain import (
 from trade_core.runtime.reconcile import reconcile_positions
 from trade_core.runtime.safety import enqueue_forced_sells
 from trade_core.runtime.settings import RuntimeSettings
-from trade_core.util.timebase import current_trade_date, now_jst
+from trade_core.util.timebase import current_trade_date, is_holiday, now_jst
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,20 @@ class TradingRuntime:
             result = CycleResult(
                 cycle_id=cycle_id,
                 trade_date=None,
+                forced_sells=0,
+                drift_symbols=frozenset(),
+                drain=DrainResult(),
+                poll=PollResult(),
+                status="session_closed",
+            )
+            self._write_heartbeat(result, now)
+            return result
+
+        if is_holiday(resolved_trade_date):
+            # 米国市場休日: session_closed と同じ idle 動作
+            result = CycleResult(
+                cycle_id=cycle_id,
+                trade_date=resolved_trade_date,
                 forced_sells=0,
                 drift_symbols=frozenset(),
                 drain=DrainResult(),

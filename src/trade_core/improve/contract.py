@@ -85,6 +85,7 @@ def propose_improvement(
         improvement_id, count = repo.insert_no_change_improvement(
             analysis=analysis or "no_change", trade_date=trade_date
         )
+        repo.update_loop_step(trade_date, "improve_ok", True)
         return ImprovementProposal(
             improvement_id=improvement_id,
             change_class="safe",
@@ -124,6 +125,7 @@ def propose_improvement(
         "UPDATE improvements SET apply_status=? WHERE id=?",
         (apply_status, improvement_id),
     )
+    repo.update_loop_step(trade_date, "improve_ok", True)
     return ImprovementProposal(
         improvement_id=improvement_id,
         change_class=change_class,
@@ -149,6 +151,8 @@ def apply_improvement(repo: LedgerRepository, improvement_id: int) -> ApplyOutco
     if row is None:
         raise ValueError(f"Improvement not found: {improvement_id}")
     status = repo.apply_safe_improvement(improvement_id)
+    trade_date = str(row["trade_date"])
+    repo.update_loop_step(trade_date, "improve_ok", True)
     return ApplyOutcome(
         improvement_id=improvement_id,
         change_class=str(row["change_class"]),

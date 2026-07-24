@@ -91,6 +91,9 @@ def write_intents(
         raise
 
     repo.finish_job_run(job_run_id, "success")
+    # Decide: Intent または HOLD 記録があれば decide_ok を 1 にする
+    if result.inserted > 0 or result.holds > 0:
+        repo.update_loop_step(trade_date, "decide_ok", True)
     return result
 
 

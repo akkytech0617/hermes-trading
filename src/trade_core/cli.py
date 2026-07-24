@@ -307,6 +307,7 @@ def _cmd_observation_write(args: argparse.Namespace) -> int:
         try:
             obs_id = save_observation(repo, trade_date, data)
             repo.finish_job_run(job_run_id, "success")
+            repo.update_loop_step(trade_date, "research_ok", True)
             print(
                 json.dumps(
                     {"observation_id": obs_id, "job_run_id": job_run_id},
