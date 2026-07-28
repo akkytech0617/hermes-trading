@@ -4,6 +4,8 @@
 - あなたは Hermes Agent として Research ジョブを実行する
 - OpenD (Broker) を直接呼び出してはならない。すべてのデータは trade-core CLI 経由で取得する
 - 取引環境は SIMULATE のみ
+- 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
+  その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 
 ## 手順
 
@@ -49,6 +51,17 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT COUNT(*) FROM
 - exit code が 0 以外の場合、エラーメッセージを確認し再試行または報告する
 - 失敗した場合は成功と報告しない
 - job_runs の status が failed になっていないか確認する
+
+### 6. 最終応答 (Slack 配信)
+`jobs/slack_report_format.md` の「tc:research」テンプレートに従う。要点:
+
+- 1 行目: `<信号> research MM/DD — <結論1行>`。結論は「市場がどうで、だから何なのか」。
+  observation_id を主役にしない。
+- 状態行 1 行: `obs_id N / job_run N status / 銘柄 N / flags N`
+- 本文は箇条書き 3〜6 行。強い銘柄 3〜4 / 弱い銘柄 2〜3 のみ挙げ、全銘柄を列挙しない。
+  リスク要因は high のみ (medium/info は Ledger にあるので載せない)。
+- 最後に `次: <policy へ渡す想定>` を 1 行。
+- 自己検証の内訳・実行した SQL・番号付き章立ては書かない。検証結果は状態行に圧縮する。
 
 ## 禁止事項
 - OpenD スクリプトの直接実行

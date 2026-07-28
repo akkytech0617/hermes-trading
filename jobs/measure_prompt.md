@@ -5,6 +5,8 @@
 - OpenD (Broker) を呼び出してはならない。すべての集計は trade-core CLI 経由で行う
 - 取引環境は SIMULATE のみ
 - 当該 trade_date の Research / Decide / Act が完了していることを前提とする
+- 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
+  その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 
 ## 手順
 
@@ -43,10 +45,10 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 - measure_ok=true / act_ok 同値のときは loop_runs の一貫性が次の Improve
   job を待たずとも満たせる状態。失敗時は原因をログに残す。
 
-### 5. 異常レポート (Slack 配信前に必ず実行)
-本日の異常を収集し、最終応答 (Slack 配信) の冒頭に目立つように掲載する。
-trade-core は異常を `market_flags` テーブル (severity=error: runtime_cycle_failed,
-reconcile_drift など) と NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
+### 5. 異常の収集 (最終応答の前に必ず実行)
+本日の異常を収集する。trade-core は異常を `market_flags` テーブル
+(severity=error: runtime_cycle_failed, reconcile_drift など) と
+NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
 
 ```bash
 # 本日分の error 異常を market_flags から取得 (ts は JST ISO)
@@ -58,9 +60,21 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/dev/null | tail -20
 ```
 
-- 異常があれば種別・発生時刻・概要を最終応答にまとめる。
-- 異常がない場合は「異常なし」と簡潔に明記する。
 - このステップを省略してはならない (異常の見逃しを防ぐため)。
+
+### 6. 最終応答 (Slack 配信)
+`jobs/slack_report_format.md` の「tc:measure」テンプレートに従う。要点:
+
+- 1 行目: `<信号> measure MM/DD — <損益の結論1行>` (例: トレード 0 件、実現損益 $0)
+- 状態行 1 行: `snapshots N / act_ok N / measure_ok N / 異常 N`
+- 本文は trades 概況 1 行 + policy ごとの成績 1 行。
+- 異常があれば信号を `⚠️` (自動継続) / `🚨` (要対応) に変え、
+  種別・発生時刻・概要を状態行の直後に 1 件 1 行で置く。
+  異常 0 件なら状態行の `異常 0` で足り、「異常なし」の文を別途書かない。
+- `act_ok=false` の場合は必ず `🚨` にし、原因 (stale pending intent、
+  reconcile_drift_symbols など) を 1 行で明示する。
+- 最後に `次: <improve が何をするか>` を 1 行。
+- 実行した SQL・snapshot の全カラムは書かない。
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

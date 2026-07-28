@@ -6,6 +6,8 @@
 - 取引環境は SIMULATE のみ
 - Phase 1 では safe improvement のみ自動適用する。dangerous は `awaiting_human` のまま残し、
   Phase 3 で WP9 の operations CLI から承認する
+- 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
+  その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 
 ## 手順
 
@@ -47,8 +49,9 @@ trade-core context policy --trade-date <D>
   exit 0 で `applied`。`improve_ok=1` は本 step で自動的に立つ。
 - `change_class=dangerous` (または `improve apply` が exit 2 / `awaiting_human` を返した)
   の場合: **適用してはならない**。`awaiting_human` のまま Ledger に残す。
-  最終応答 (Slack 配信) に「要承認: dangerous 提案 <id> が awaiting_human にある」旨を
-  明記し人間の承認を待つこと (WP9 の operations CLI で承認する)。
+  最終応答は `🚨` 信号 + `<!here>` にし、1 行目に
+  「要承認: dangerous 提案 <id> が awaiting_human」と書いて人間の承認を待つこと
+  (WP9 の operations CLI で承認する)。
 - `no_change` 提案の場合: 適用不要。`improve_ok=1` は propose で自動的に立つ。
 
 ### 4. Rollback (任意)
@@ -72,10 +75,10 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 - 1 step 完了 → `loop_runs.improve_ok=1`、 5 step 全 True で
   `loop_runs.completed=1` が自動再計算される。
 
-### 7. 異常レポート (Slack 配信前に必ず実行)
-本日の異常を収集し、最終応答 (Slack 配信) の冒頭に目立つように掲載する。
-trade-core は異常を `market_flags` テーブル (severity=error: runtime_cycle_failed,
-reconcile_drift など) と NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
+### 7. 異常の収集 (最終応答の前に必ず実行)
+本日の異常を収集する。trade-core は異常を `market_flags` テーブル
+(severity=error: runtime_cycle_failed, reconcile_drift など) と
+NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
 
 ```bash
 # 本日分の error 異常を market_flags から取得 (ts は JST ISO)
@@ -87,9 +90,19 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/dev/null | tail -20
 ```
 
-- 異常があれば種別・発生時刻・概要を最終応答にまとめる。
-- 異常がない場合は「異常なし」と簡潔に明記する。
 - このステップを省略してはならない (異常の見逃しを防ぐため)。
+
+### 8. 最終応答 (Slack 配信)
+`jobs/slack_report_format.md` の「tc:improve」テンプレートに従う。要点:
+
+- 1 行目: `<信号> improve MM/DD — <提案の結論1行>` (例: no_change、5日連続据え置き)
+- 状態行 1 行: `improvement N / change_class X / improve_ok N / loop completed N`
+- 本文は提案内容 1 行 + 適用結果 1 行。no_change なら理由を 1 行。
+- `no_change_5x` anomaly が出ていれば `⚠️` 行を 1 行加える。
+- dangerous が残っていれば `🚨` + `<!here>`、承認コマンドを 1 行だけ載せる。
+- 当日の異常があれば状態行の直後に 1 件 1 行。異常 0 件なら状態行の表記で足りる。
+- 最後に `次: <次サイクルの起点>` を 1 行。
+- loop 5 step の全内訳・実行した SQL は書かない。`loop completed N` に圧縮する。
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

@@ -84,7 +84,7 @@ grok-4.3 / xai-oauth への pin が必要な場合は作成後に `~/.hermes/cro
 ### tc:research (月-金 21:05 JST)
 ```bash
 hermes cron create "5 21 * * 1-5" \
-  "jobs/research_prompt.md を読み、その手順に厳密に従って実行せよ。出力は日本語。" \
+  "jobs/research_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:research \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -93,7 +93,7 @@ hermes cron create "5 21 * * 1-5" \
 ### tc:policy (月-金 21:15 JST)
 ```bash
 hermes cron create "15 21 * * 1-5" \
-  "jobs/policy_prompt.md を読み、その手順に厳密に従って実行せよ。出力は日本語。" \
+  "jobs/policy_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:policy \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -102,7 +102,7 @@ hermes cron create "15 21 * * 1-5" \
 ### tc:measure (火-土 05:30 JST)
 ```bash
 hermes cron create "30 5 * * 2-6" \
-  "jobs/measure_prompt.md を読み、その手順に厳密に従って実行せよ。出力は日本語。" \
+  "jobs/measure_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:measure \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -112,7 +112,7 @@ hermes cron create "30 5 * * 2-6" \
 ### tc:improve (火-土 05:40 JST)
 ```bash
 hermes cron create "40 5 * * 2-6" \
-  "jobs/improve_prompt.md を読み、その手順に厳密に従って実行せよ。出力は日本語。" \
+  "jobs/improve_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:improve \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP

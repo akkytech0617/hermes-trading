@@ -5,6 +5,8 @@
 - OpenD (Broker) を直接呼び出してはならない
 - 取引環境は SIMULATE のみ
 - 最大同時 Position 数は 3、空売り禁止、レバレッジ禁止
+- 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
+  その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 
 ## 手順
 
@@ -77,6 +79,17 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT * FROM hold_d
 - exit code が 0 以外の場合、エラーメッセージを確認し再試行または報告する
 - 部分的に保存されたか確認し、必要なら再実行する
 - 失敗した場合は成功と報告しない
+
+### 6. 最終応答 (Slack 配信)
+`jobs/slack_report_format.md` の「tc:policy」テンプレートに従う。要点:
+
+- 1 行目: `<信号> policy MM/DD — <判断の結論1行>` (例: 全 policy HOLD、新規建玉なし)
+- 状態行 1 行: `intents N / holds N / decide_ok N`
+- intent は 1 件 1 行で `BUY US.GOOGL 3 @ LIMIT 326.50 (reason_code)` の形式。
+  intents.json の JSON をそのまま貼らない。
+- HOLD は `p1 v1: HOLD (reason_code) — <一言>` の形式。
+- 最後に `次: <RTH でどう再評価するか>` を 1 行。
+- clamped/skipped があれば 1 行だけ書き、`⚠️` 信号にする。
 
 ## 禁止事項
 - OpenD スクリプトの直接実行
