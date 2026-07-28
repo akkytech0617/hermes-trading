@@ -423,6 +423,25 @@ class OpenDBroker:
 
     @staticmethod
     def _parse_json(stdout: str, source: str) -> dict[str, Any]:
+        """stdout から JSON dict を抽出する。
+
+        LEGACY OpenD スクリプトは loguru ログを stdout に混ぜるため、
+        素の json.loads(stdout) は失敗する。行ごとにパースを試み、
+        最初に成功した JSON オブジェクトを返す (フォールバックで全体)。
+        """
+        lines = (stdout or "").strip().splitlines()
+        # 複数行にまたがる JSON も拾えるよう、全行スキャン
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or not stripped.startswith("{"):
+                continue
+            try:
+                data = json.loads(stripped)
+                if isinstance(data, dict):
+                    return data
+            except json.JSONDecodeError:
+                continue
+        # フォールバック: 全体をパース
         try:
             data = json.loads(stdout or "{}")
         except json.JSONDecodeError as e:

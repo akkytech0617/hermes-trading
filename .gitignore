@@ -9,6 +9,9 @@ htmlcov/
 
 # Runtime data
 .state/
+/obs.json
+/intents.json
+/proposal.json
 
 # Editor
 *.swp

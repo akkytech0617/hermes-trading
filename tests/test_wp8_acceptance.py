@@ -150,15 +150,22 @@ class TestWP8RuntimeLifecycle:
         assert "KILL" in content
 
     def test_crontab_has_openD_and_runtime_schedules(self):
-        """crontab.txt に OpenD と Runtime のスケジュールが含まれる。"""
+        """crontab.txt に起動パイプラインと停止スケジュールが含まれる。
+
+        起動系 (opend-start / runtime-start) は startup.sh に統合され、
+        crontab からは startup.sh 経由で呼ばれる。
+        """
         crontab = _PROJECT_DIR / "jobs" / "crontab.txt"
         content = crontab.read_text()
-        assert "opend-start.sh" in content
+        assert "startup.sh" in content
         assert "opend-stop.sh" in content
-        assert "runtime-start.sh" in content
         assert "runtime-stop.sh" in content
         # 月-金のみ
         assert "1-5" in content
+        # startup.sh が起動系スクリプトを内包する
+        startup = (_PROJECT_DIR / "jobs" / "startup.sh").read_text()
+        assert "opend-start.sh" in startup
+        assert "runtime-start.sh" in startup
 
     def test_crontab_has_hermes_job_schedule(self):
         """crontab.txt に Hermes job の目安時刻が記載される。"""

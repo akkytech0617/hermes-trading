@@ -19,26 +19,24 @@ TRADE_CORE_PYTHON=/home/opc/.hermes/hermes-agent/venv/bin/python3
 TRADE_CORE_DB_PATH=/home/opc/.hermes/scripts/trade-core/.state/ledger.sqlite3
 TRADE_CORE_NOTIFY_FILE=/home/opc/.hermes/scripts/trade-core/.state/notify.jsonl
 
-# ── OpenD lifecycle ────────────────────────────────────────────────────
-# 月-金 (US 営業日のみ cron が実行される。祝日 Runtime は session_closed で idle)
-# OpenD 起動 (セッション開始 5 分前)
-50 20 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/opend-start.sh >> /home/opc/.hermes/scripts/trade-core/.state/opend.log 2>&1
+# ── Daily startup pipeline (統合) ────────────────────────────────────────
+# 月-金 JST 21:30 (21:30 経済指標発表前にシステム起動)
+# startup.sh: daily_thread → opend-start → sleep 60 → runtime-start
+30 21 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/startup.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
 
+# ── OpenD lifecycle ────────────────────────────────────────────────────
 # OpenD 停止 (セッション終了 10 分後)
 10 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/opend-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/opend.log 2>&1
 
 # ── Runtime lifecycle ──────────────────────────────────────────────────
-# Runtime 起動 (セッション開始 5 分前、OpenD 起動 5 分後)
-55 20 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/runtime-start.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
-
 # Runtime 停止 (graceful SIGTERM、セッション終了 5 分後)
 05 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/runtime-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
 
 # ── Hermes job schedule (目安) ─────────────────────────────────────────
 # Hermes Agent で別途スケジュール登録する。時刻は目安。
 #
-# 21:05  Research job  → jobs/research_prompt.md に従い Hermes が実行
-# 21:15  Policy job    → jobs/policy_prompt.md に従い Hermes が実行
+# 21:45  Research job  → jobs/research_prompt.md に従い Hermes が実行
+# 22:00  Policy job    → jobs/policy_prompt.md に従い Hermes が実行
 # 05:30  Measure job   → jobs/measure_prompt.md に従い Hermes が実行
 # 05:40  Improve job   → jobs/improve_prompt.md に従い Hermes が実行
 #

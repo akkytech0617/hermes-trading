@@ -26,7 +26,7 @@ fi
 
 # Hermes venv の trade-core を使用
 PYTHON="${TRADE_CORE_PYTHON:-$HOME/.hermes/hermes-agent/venv/bin/python3}"
-TRADE_CORE="$PYTHON -m trade_core"
+TRADE_CORE="${TRADE_CORE_BIN:-$HOME/.local/bin/trade-core}"
 
 # 通知ファイルを設定（指定されていない場合はデフォルトパス）
 export TRADE_CORE_NOTIFY_FILE="${TRADE_CORE_NOTIFY_FILE:-$STATE_DIR/notify.jsonl}"

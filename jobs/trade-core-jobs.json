@@ -1,0 +1,10 @@
+{
+    "channel": "C0B4R1V8ZSP",
+    "thread_title_format": "📊 {date} trade-core セッションログ",
+    "jobs": [
+        {"id": "68b22d92bc63", "name": "tc:research"},
+        {"id": "f8557a5e609d", "name": "tc:policy"},
+        {"id": "6e2565ad64b2", "name": "tc:measure"},
+        {"id": "07b794aa65dd", "name": "tc:improve"}
+    ]
+}
