@@ -48,6 +48,11 @@ export OPEND_SCRIPTS_DIR=/custom/path/to/scripts
 
 ### OpenD Docker start/stop
 
+> **⚠️ 重要**: OpenD の起動・停止は `tc:startup` / `tc:shutdown` Hermes cron ジョブが自動実行する。
+> Linux crontab は使用しない（2026-07-29 に全ジョブを Hermes cron に統合）。
+
+手動実行が必要な場合のみ以下を実行:
+
 ```bash
 # Start (before US market open ~22:30 JST)
 ~/.hermes/scripts/trade-core/jobs/opend-start.sh
@@ -95,31 +100,43 @@ kill -TERM <runtime_pid>
 
 ## WP8: OpenD SIM 運用手順
 
-### Cron schedule (OQ-6 解決)
+### Cron schedule (全ジョブ Hermes cron 統合 — 2026-07-29)
+
+> **⚠️ 重要**: trade-core の全ジョブ（起動・停止・AI判断パイプライン）は Hermes cron で一元管理される。
+> **Linux crontab は使用しない。** 旧設計では system crontab + Hermes cron の混用だったが、以下の理由で統合した:
+> 1. `startup.sh` 内の `daily_thread.py` が `hermes` CLI を呼ぶが、Linux cron の PATH に `hermes` がなく `FileNotFoundError` で失敗していた
+> 2. 運用上 Linux cron と Hermes cron の混用がまぎらわしい
+> 3. 旧 `trd:*` システムでも startup/shutdown は Hermes cron の `no_agent` script ジョブで運用していた
 
 セッション時刻 (21:00-06:00 JST) は `timebase.py` のデータ契約として固定。
-監視スケジュールは `jobs/crontab.txt` に分離。
+`jobs/crontab.txt` は環境変数定義のみ保持（cron 行は削除済み）。
+
+#### 全ジョブ一覧 (Hermes cron)
+
+| 時刻 (JST) | Job | 種別 | 内容 |
+|------------|-----|------|------|
+| 21:30 月-金 | `tc:startup` | no_agent script | startup.sh: daily_thread → opend-start → sleep60 → runtime-start |
+| 21:45 月-金 | `tc:research` | LLM | 市場分析 → observations |
+| 22:00 月-金 | `tc:policy` | LLM | PRE暫定判断 (HOLD only) |
+| 23:30 月-金 | `tc:policy2` | LLM | RTH確定判断 (BUY/SELL/HOLD) |
+| 00-03 火-土 | `tc:intraday` | LLM | RTH中モニタリング (異常時のみ投稿) |
+| 05:30 火-土 | `tc:measure` | LLM | 損益集計・performance再計算 |
+| 05:40 火-土 | `tc:improve` | LLM | 戦略改善提案 |
+| 06:05 火-土 | `tc:shutdown` | no_agent script | shutdown.sh: runtime-stop → opend-stop |
+
+**曜日指定の設計**: USセッションが日付をまたぐため、深夜前=月-金(1-5)、深夜後=火-土(2-6)。
+
+**休日の挙動**: `daily_thread.py` がUS祝日を検出した場合、後続の opend-start / runtime-start をスキップし exit 2 で終了する。
 
 ```bash
-# crontab 設置
-crontab ~/.hermes/scripts/trade-core/jobs/crontab.txt
+# Hermes cron 確認
+hermes cron list
+# 期待: tc:* 8ジョブが active
 
-# 確認
-crontab -l
+# Linux crontab が空であることの確認
+crontab -l | grep -v '^#' | grep -v '^$'
+# 期待: 何も出力されない（全ジョブが Hermes cron 側）
 ```
-
-スケジュール概要 (JST, 月-金):
-
-| 時刻 | 内容 | スクリプト |
-|------|------|-----------|
-| 20:50 | OpenD 起動 | `jobs/opend-start.sh` |
-| 20:55 | Runtime 起動 | `jobs/runtime-start.sh` |
-| 21:05 | Hermes Research job | (Hermes Agent で別途登録) |
-| 21:15 | Hermes Policy job | (Hermes Agent で別途登録) |
-| 05:30 | Hermes Measure job | (Hermes Agent で別途登録) |
-| 05:40 | Hermes Improve job | (Hermes Agent で別途登録) |
-| 06:05 | Runtime 停止 | `jobs/runtime-stop.sh` |
-| 06:10 | OpenD 停止 | `jobs/opend-stop.sh` |
 
 ### Runtime start/stop (手動)
 
@@ -211,13 +228,13 @@ trade-core reconcile check
 
 ### 稼働切替 (Cutover)
 
-旧 trading_manager 系 (Hermes cron `trd:*`) から trade-core (`tc:*` ジョブ + システム
-crontab) への本番切替手順は `jobs/cutover_prompt.md` に集約している。同プロンプトは
-Hermes が対話セッションで実行する (cron セッションからは `hermes cron create` がブロック
-されるため対話セッションが必須)。手順は 6 ステップ: (1) `trd:*` 7 件の pause、
-(2) `tc:research/tc:policy/tc:measure/tc:improve` の `hermes cron create`、
-(3) `jobs/crontab.txt` の crontab へのマージ (既存エントリ保持)、(4) OpenD 起動・
-reconcile・初期シード投入、(5) 初日検証と `loop_runs.completed >= 3` 合格判定、
+旧 trading_manager 系 (Hermes cron `trd:*`) から trade-core (`tc:*` ジョブ) への本番切替手順は
+`jobs/cutover_prompt.md` に集約している。同プロンプトは Hermes が対話セッションで実行する (cron
+セッションからは `hermes cron create` がブロックされるため対話セッションが必須)。手順は 6 ステップ: (1) `trd:*` 7 件の pause、
+(2) `tc:*` AI判断ジョブの `hermes cron create`（research/policy/policy2/intraday/measure/improve）、
+(3) `tc:startup` / `tc:shutdown` no_agent script ジョブの `hermes cron create`（※Linux crontab は使用しない）、
+(4) OpenD 起動・reconcile・初期シード投入、
+(5) 初日検証と `loop_runs.completed >= 3` 合格判定、
 (6) ロールバック。詳細・各ステップの検証コマンドは `jobs/cutover_prompt.md` を参照のこと。
 
 ## CLI Commands (current)

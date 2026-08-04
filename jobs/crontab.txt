@@ -19,24 +19,29 @@ TRADE_CORE_PYTHON=/home/opc/.hermes/hermes-agent/venv/bin/python3
 TRADE_CORE_DB_PATH=/home/opc/.hermes/scripts/trade-core/.state/ledger.sqlite3
 TRADE_CORE_NOTIFY_FILE=/home/opc/.hermes/scripts/trade-core/.state/notify.jsonl
 
-# ── Daily startup pipeline (統合) ────────────────────────────────────────
-# 月-金 JST 21:30 (21:30 経済指標発表前にシステム起動)
-# startup.sh: daily_thread → opend-start → sleep 60 → runtime-start
-30 21 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/startup.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
+# ── Daily startup pipeline (Hermes cron に移行) ─────────────────────────
+# startup.sh は Hermes cron (tc:startup, no_agent) で実行される。
+# 理由: startup.sh → daily_thread.py が hermes CLI を呼ぶため、
+# Hermes 環境下で実行する必要がある。
+# 旧 Linux cron 行 (30 21 * * 1-5 startup.sh) は削除済み。
 
-# ── OpenD lifecycle ────────────────────────────────────────────────────
-# OpenD 停止 (セッション終了 10 分後)
-10 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/opend-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/opend.log 2>&1
+# ── Daily shutdown pipeline (Hermes cron に移行) ────────────────────────
+# shutdown.sh は Hermes cron (tc:shutdown, no_agent) で実行される。
+# runtime-stop + opend-stop を統合。
+# 旧 Linux cron 行 (05 06 / 10 06) は削除済み。
 
-# ── Runtime lifecycle ──────────────────────────────────────────────────
-# Runtime 停止 (graceful SIGTERM、セッション終了 5 分後)
-05 06 * * 1-5 /home/opc/.hermes/scripts/trade-core/jobs/runtime-stop.sh >> /home/opc/.hermes/scripts/trade-core/.state/cron.log 2>&1
 
 # ── Hermes job schedule (目安) ─────────────────────────────────────────
 # Hermes Agent で別途スケジュール登録する。時刻は目安。
 #
 # 21:45  Research job  → jobs/research_prompt.md に従い Hermes が実行
-# 22:00  Policy job    → jobs/policy_prompt.md に従い Hermes が実行
+# 22:00  Policy job    → jobs/policy_prompt.md に従い Hermes が実行 (PRE 暫定判断)
+# 23:30  Policy2 job   → jobs/policy2_prompt.md に従い Hermes が実行 (RTH 確定判断)
+#        ※ EDT (夏時間) 基準。EST (冬時間) は RTH 開始が 23:30 JST なので 00:30 に調整。
+# 00:00  Intraday job  → jobs/intraday_prompt.md に従い Hermes が実行 (RTH 中モニタリング)
+# 01:00  Intraday job  → (同上、60分毎・異常時のみ投稿)
+# 02:00  Intraday job  → (同上)
+# 03:00  Intraday job  → (同上)
 # 05:30  Measure job   → jobs/measure_prompt.md に従い Hermes が実行
 # 05:40  Improve job   → jobs/improve_prompt.md に従い Hermes が実行
 #

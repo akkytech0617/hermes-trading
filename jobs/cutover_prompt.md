@@ -69,7 +69,7 @@ ops:droid-update を pause してしまった場合はただちに `hermes cron 
 
 ## Step 2: tc:* cron job の作成
 
-4 ジョブを作成する。workdir は trade-core リポジトリ、deliver は trading Slack チャンネル。
+6 ジョブを作成する。workdir は trade-core リポジトリ、deliver は trading Slack チャンネル。
 
 検証済みの `hermes cron create` フラグ (本環境で `--help` 確認済み):
 `<schedule> <prompt> --name NAME --deliver TARGET --workdir DIR`
@@ -81,23 +81,44 @@ ops:droid-update を pause してしまった場合はただちに `hermes cron 
 grok-4.3 / xai-oauth への pin が必要な場合は作成後に `~/.hermes/cron/jobs.json` の
 該当 job 行の `model` / `provider` を手動編集し gateway 再起動で反映する (任意・Phase 1 では既定 model で十分)。
 
-### tc:research (月-金 21:05 JST)
+### tc:research (月-金 21:45 JST)
 ```bash
-hermes cron create "5 21 * * 1-5" \
+hermes cron create "45 21 * * 1-5" \
   "jobs/research_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:research \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
 ```
 
-### tc:policy (月-金 21:15 JST)
+### tc:policy (月-金 22:00 JST, PRE 暫定判断)
 ```bash
-hermes cron create "15 21 * * 1-5" \
+hermes cron create "0 22 * * 1-5" \
   "jobs/policy_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:policy \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
 ```
+
+### tc:policy2 (月-金 23:30 JST, RTH 確定判断)
+```bash
+hermes cron create "30 23 * * 1-5" \
+  "jobs/policy2_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  --name tc:policy2 \
+  --workdir /home/opc/.hermes/scripts/trade-core \
+  --deliver slack:C0B4R1V8ZSP
+```
+※EDT (夏時間) 基準。RTH 開始 (22:30 JST) の 60 分後。
+EST (冬時間) は RTH 開始が 23:30 JST なので 00:30 JST に調整すること。
+
+### tc:intraday (火-土 00:00/01:00/02:00/03:00 JST, RTH 中モニタリング)
+```bash
+hermes cron create "0 0,1,2,3 * * 2-6" \
+  "jobs/intraday_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (20行以内・Markdownテーブル禁止・見出し禁止・1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  --name tc:intraday \
+  --workdir /home/opc/.hermes/scripts/trade-core \
+  --deliver slack:C0B4R1V8ZSP
+```
+※異常時のみ Slack 投稿 (平時は空出力で無通知)。EST (冬時間) は時刻を +1h 調整。
 
 ### tc:measure (火-土 05:30 JST)
 ```bash
@@ -122,44 +143,76 @@ hermes cron create "40 5 * * 2-6" \
 ```bash
 hermes cron list
 ```
-期待: tc:research / tc:policy / tc:measure / tc:improve が 4 件すべて `[active]` で、
+期待: tc:research / tc:policy / tc:policy2 / tc:intraday / tc:measure / tc:improve が 6 件すべて `[active]` で、
 schedule / deliver / workdir が上記どおり。Next run 時刻が妥当 (JST) であること。
 
 結果をユーザーに報告してから Step 3 へ。
 
 ---
 
-## Step 3: システム crontab のマージ
+## Step 3: tc:startup / tc:shutdown no_agent script ジョブの作成
 
-`jobs/crontab.txt` (OpenD 20:50/06:10 + Runtime 20:55/06:05 lifecycle) を
-ユーザ crontab にマージする。**既存エントリを破壊しないこと** (盲目的な
-`crontab jobs/crontab.txt` 上書きは禁止)。
+> **⚠️ 設計変更 (2026-07-29)**: trade-core の全ジョブは Hermes cron で一元管理する。
+> **Linux crontab は使用しない。** 旧設計では startup.sh / runtime-stop.sh / opend-stop.sh を
+> system crontab に登録していたが、以下の問題のため Hermes cron の `no_agent` script ジョブに移行した:
+> 1. `startup.sh` 内の `daily_thread.py` が `hermes` CLI を呼ぶが、Linux cron の PATH に `hermes` がなく `FileNotFoundError` で失敗
+> 2. Linux cron と Hermes cron の混用が運用上まぎらわしい
+> 3. 旧 `trd:*` システムでも startup/shutdown は Hermes cron の `no_agent` script ジョブで運用していた
+
+### tc:startup (月-金 21:30 JST)
+
+```bash
+hermes cron create "30 21 * * 1-5" \
+  --name tc:startup \
+  --script trade-core/jobs/startup.sh \
+  --no-agent \
+  --workdir /home/opc/.hermes/scripts/trade-core \
+  --deliver slack:C0B4R1V8ZSP
+```
+
+startup.sh は以下を順次実行する:
+1. `daily_thread.py` — Slackスレッド作成・tc:*ジョブのdeliver更新・祝日判定（祝日の場合 exit 2 で停止）
+2. `opend-start.sh` — OpenD Docker コンテナ起動
+3. `sleep 60` — OpenD 初期化待ち
+4. `runtime-start.sh` — trade-core Runtime 起動
+
+### tc:shutdown (火-土 06:05 JST)
+
+```bash
+hermes cron create "5 6 * * 2-6" \
+  --name tc:shutdown \
+  --script trade-core/jobs/shutdown.sh \
+  --no-agent \
+  --workdir /home/opc/.hermes/scripts/trade-core \
+  --deliver slack:C0B4R1V8ZSP
+```
+
+shutdown.sh は以下を順次実行する:
+1. `runtime-stop.sh` — Runtime に graceful SIGTERM（30s timeout → SIGKILL）
+2. `opend-stop.sh` — OpenD Docker コンテナ停止
+
+### Linux crontab のクリア
+
+> **⚠️ 重要**: Linux crontab に trade-core 関連エントリが残っている場合は削除する。
+> crontab.txt は環境変数定義のみ保持し、cron 行を含まない。
 
 現状確認:
 ```bash
 crontab -l
-crontab -l 2>/dev/null | grep -E 'opend-(start|stop)\.sh|runtime-(start|stop)\.sh' && echo "既に登録済み: マージ不要" || echo "未登録: マージへ進む"
 ```
-既存エントリを確認・ユーザーに提示する。trade-core 由来のエントリが登録済みなら本 Step をスキップ。
 
-マージ (既存エントリを保持したまま末尾に追記。**行の並び替えはしないこと**。
-crontab.txt には環境変数行と cron 行が順序依存で含まれるため sort 等は禁止):
+もし startup.sh / runtime-stop.sh / opend-stop.sh / opend-start.sh / runtime-start.sh の
+エントリが残っている場合、それらを削除して空にする:
 ```bash
-( crontab -l 2>/dev/null; echo ""; cat /home/opc/.hermes/scripts/trade-core/jobs/crontab.txt ) | crontab -
+crontab -l | grep -v -E 'startup\.sh|shutdown\.sh|opend-(start|stop)\.sh|runtime-(start|stop)\.sh' | crontab -
+crontab -l   # 確認: trade-core 関連エントリが残っていないこと
 ```
-※既存 crontab に SHELL / PATH / HOME 等の環境変数定義がある場合、追記ブロックの
-定義がそれ以降の行に適用される (crontab は後勝ち)。衝突が疑われる場合は
-ユーザーに提示して手動で調整すること。
 
 検証:
 ```bash
-crontab -l
+hermes cron list
 ```
-期待: 既存エントリに加え、以下が含まれること:
-- `50 20 * * 1-5 .../opend-start.sh`
-- `10 06 * * 1-5 .../opend-stop.sh`
-- `55 20 * * 1-5 .../runtime-start.sh`
-- `05 06 * * 1-5 .../runtime-stop.sh`
+期待: `tc:startup` / `tc:shutdown` が `[active]`。
 
 結果をユーザーに報告してから Step 4 へ。
 
@@ -228,11 +281,17 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 期待: 当日行の 5 step が順に 1 になり、`completed=1` になること。
 
 ### 5c. Slack 配信確認
-tc:research / tc:policy / tc:measure / tc:improve の最終応答が Slack
-チャンネル C0B4R1V8ZSP に配信されていること。measure/improve の応答には
-異常レポート (異常なしあり) が含まれること。
+tc:research / tc:policy / tc:policy2 / tc:intraday / tc:measure / tc:improve の最終応答が Slack
+チャンネル C0B4R1V8ZSP に配信されていること。tc:intraday は異常時のみ投稿される
+(平時は無通知)。measure/improve の応答には異常レポート (異常なしあり) が含まれること。
 
-### 5d. フェーズ1合格判定
+### 5d. policy2 / intraday 動作確認
+- tc:policy2 が 23:30 に実行され、intents または hold_decisions が記録されていること。
+  tc:policy (22:00) は HOLD のみ (intents 0)、tc:policy2 が実際の取引判断を行う。
+- tc:intraday が 00:00-03:00 に実行され、異常なしの場合は Slack に投稿されないこと。
+  異常があった場合は observation + intents が記録されること。
+
+### 5e. フェーズ1合格判定
 ```bash
 sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
   "SELECT COUNT(*) FROM loop_runs WHERE completed=1;"
@@ -240,20 +299,24 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 期待: `>= 3` (3 営業日分の完了 loop が蓄積された時点で合格)。
 初日の時点では 1 でも正常。3 営業日経過後に `>= 3` であることを確認する。
 
-結果をユーザーに報告する。合格するまで日々 5a-5c を監視すること。
+結果をユーザーに報告する。合格するまで日々 5a-5e を監視すること。
 
 ---
 
 ## Step 6: ロールバック手順
 
 切替に重大な問題が発生した場合のみ実行する。ユーザーの明示的な指示によること。
-
 ### 6a. tc:* job の削除
+
 ```bash
 hermes cron remove tc:research
 hermes cron remove tc:policy
+hermes cron remove tc:policy2
+hermes cron remove tc:intraday
 hermes cron remove tc:measure
 hermes cron remove tc:improve
+hermes cron remove tc:startup
+hermes cron remove tc:shutdown
 ```
 
 ### 6b. 旧 trd:* job の resume
@@ -267,13 +330,14 @@ hermes cron resume trd:journal-maint-weekly
 hermes cron resume trd:weekly-review
 ```
 検証: `hermes cron list` で 7 件が `[active]` に戻ること。
+### 6c. Linux crontab 確認 (不要エントリがあれば除去)
 
-### 6c. crontab エントリ除去
+> 2026-07-29 の設計変更で Linux crontab は使用しない。念のため確認のみ。
+
 ```bash
-crontab -l | grep -v -E 'opend-(start|stop)\.sh|runtime-(start|stop)\.sh' | crontab -
-crontab -l
+crontab -l | grep -E 'startup\.sh|shutdown\.sh|opend-(start|stop)\.sh|runtime-(start|stop)\.sh'
+# 上記で何も出力されなければ OK。残っている場合は削除。
 ```
-期待: trade-core 由来の 4 エントリが除去され、それ以外は保持されること。
 
 ### 6d. Runtime / OpenD 停止
 ```bash
@@ -287,7 +351,8 @@ crontab -l
 
 ## 禁止事項
 - cron セッションでの本手順実行 (`hermes cron create` がブロックされる)
-- `crontab jobs/crontab.txt` による既存 crontab の上書き (必ずマージ)
+- **Linux crontab への trade-core エントリ登録** (2026-07-29 設計変更により禁止。全ジョブは Hermes cron のみ)
+- `crontab jobs/crontab.txt` による既存 crontab の上書き
 - ops:droid-update の pause / remove
 - REAL 環境への切替・REAL 注文 (Phase 1 では SIMULATE のみ)
 - 各ステップの結果を報告せず次ステップへ進めること

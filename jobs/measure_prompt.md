@@ -8,6 +8,19 @@
 - 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
   その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 
+## trade_date (<D>) の決定 — 厳守
+
+本ジョブは朝 05:30-06:00 JST (セッション窓 21:00-06:00 の内側) に実行される。
+対象の trade_date は **前夜に始まったセッションの論理日付 (= 実行日の前日)** であり、
+実行時点のカレンダー日付ではない。
+
+- 必ず `--trade-date AUTO` (既定値) を使うこと。AUTO はセッション窓内なら
+  正しいセッション trade_date に解決される。
+- カレンダー日付から自分で <D> を計算して明示指定してはならない。
+- コマンド出力 JSON の `trade_date` を <D> として控え、以降の手順・SQL 検証に使う。
+- 06:00 JST 以降に遅延実行され AUTO がエラーになる場合のみ、
+  <D> = 実行日の前日 (前夜 21:00 のカレンダー日付) を明示指定する。
+
 ## 手順
 
 ### 1. Trades 確認
@@ -21,8 +34,9 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 
 ### 2. Performance 再計算
 ```bash
-trade-core measure run --trade-date <D>
+trade-core measure run --trade-date AUTO
 ```
+出力 JSON の `trade_date` が <D> と一致することを確認する。
 出力 JSON の `snapshots` が `performance_snapshots` に書き込まれた行数。
 `act_ok`, `measure_ok` の値も確認する。
 
@@ -52,9 +66,14 @@ NotifyEvents (`$TRADE_CORE_NOTIFY_FILE` の JSONL) に記録する。
 
 ```bash
 # 本日分の error 異常を market_flags から取得 (ts は JST ISO)
+# 注意: ts LIKE '<D>T%' は深夜以降(00:00-05:59)のレコードを取りこぼすため
+# session_window の時間範囲 (<D>T21:00 〜 <D+1>T06:00) で検索すること
 sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
   "SELECT kind, severity, symbol, payload_json, ts FROM market_flags
-   WHERE severity='error' AND ts LIKE '<D>T%' ORDER BY id DESC"
+   WHERE severity='error'
+     AND ts >= '<D>T21:00:00+09:00'
+     AND ts < '<D+1>T06:00:00+09:00'
+   ORDER BY id DESC"
 
 # notify.jsonl の本日分 (error 行) を読む
 grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/dev/null | tail -20

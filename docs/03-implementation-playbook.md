@@ -22,7 +22,7 @@ WP0–WP8 は完了済みです。実行済み手順の全文（WP0–WP9 の詳
 作業項目:
 1. ループ完走の配線 — observation write → research_ok、intents write（intent または hold 記録あり）→ decide_ok、improve propose/apply → improve_ok を本番経路で set。米祝日は Runtime が session_closed で idle。
 2. policies / universe シード CLI — `trade-core policy upsert/list`、`trade-core universe add/remove/list`、初期シード案（未投入）。
-3. Hermes ジョブプロンプト整備 — improve safe 提案の apply 自動化、market_flags / notify.jsonl の異常を Slack 配信へ相乗り、HOLD 記録の明確化、acceptance_run.sh の `hermes cron run` 化、`jobs/cutover_prompt.md`（レガシー trd:* pause、tc:* 4 ジョブ登録、crontab マージ、シード投入、検証、ロールバック）。
+3. Hermes ジョブプロンプト整備 — improve safe 提案の apply 自動化、market_flags / notify.jsonl の異常を Slack 配信へ相乗り、HOLD 記録の明確化、acceptance_run.sh の `hermes cron run` 化、`jobs/cutover_prompt.md`（レガシー trd:* pause、tc:* 8ジョブ登録 [research/policy/policy2/intraday/measure/improve/startup/shutdown]、シード投入、検証、ロールバック）。
 
 DoD:
 - FakeBroker e2e で本番経路のみで `completed=1` になるテストが green

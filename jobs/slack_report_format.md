@@ -1,6 +1,6 @@
 # Slack 最終応答フォーマット契約
 
-tc:research / tc:policy / tc:measure / tc:improve の **最終応答**は、そのまま
+tc:research / tc:policy / tc:policy2 / tc:intraday / tc:measure / tc:improve の **最終応答**は、そのまま
 Slack スレッドに投稿される（deliver = `slack:<channel>:<thread_ts>`）。
 Slack は Markdown を描画しないため、以下の契約を厳守する。
 
@@ -86,19 +86,52 @@ obs_id 3 / job_run 9 success / 銘柄 10 / flags 0
 ### tc:policy
 
 ```
-✅ policy 07/28 — 全 policy HOLD、新規建玉なし
+✅ policy 07/28 — 全 policy HOLD、PRE stale で RTH まで待機
 
 intents 0 / holds 1 / decide_ok 1
 
-• p1 v1: HOLD (pre_no_price_discovery) — PRE で価格分散なし
+• p1 v1: HOLD (pre_stale_hold_until_rth) — GOOGL/MSFT/AAPL RTH+0.5%超でBUY候補
 • 建玉 0 / cash $1,000,127 → ギャップリスクなし
 
-次: RTH 価格発見後に前日RS上位（GOOGL/MSFT/AAPL/XLF）を再評価
+次: policy2 (23:30) が RTH live データで本判断
+```
+
+tc:policy は PRE 暫定判断のため **intents は常に 0**。
+HOLD の watchlist 要約 (注目銘柄・条件) を 1 行で書く。
+
+### tc:policy2
+
+```
+✅ policy2 07/28 — GOOGL 買い追加、それ以外 HOLD
+
+intents 1 / holds 1 / decide_ok 1
+
+• BUY US.GOOGL 3 @ LIMIT 178.50 (rth_rs_breakout_xlk_above_spx)
+• p1 v1: HOLD (no_setup_remaining) — NVDA/XLE 弱含み、エントリー見送り
+• PRE watchlist GOOGL 条件達成 → BUY 確定
+
+次: intraday が 00:00 から監視開始
 ```
 
 BUY/SELL が出た場合は、intent ごとに 1 行で
 `BUY US.GOOGL 3 @ LIMIT 326.50 (reason_code)` の形で書く。
-JSON をそのまま貼らない。
+PRE (tc:policy) の watchlist との変化があれば 1 行で示す。
+
+### tc:intraday
+
+```
+⚠️ intraday 07/29 01:00 — NVDA 急落 -3.2%/15分、XLE 連動安
+
+flags 0 / anomalies 2 / intents 0 / holds 1
+
+• NVDA -3.2% (15min)、XLE -1.8% 連動 — マクロ要因疑い
+• p1 v1: HOLD (watch_further) — ポジション0で緊急対応不要
+
+次: 次の intraday チェック (02:00)
+```
+
+異常時のみ投稿。異常なしの場合は空文字列を出力し Slack 投稿しない。
+ポジションクローズ・新規エントリー時は intents 行を追加する。
 
 ### tc:measure
 
