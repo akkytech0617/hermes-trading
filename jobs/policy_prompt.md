@@ -74,13 +74,15 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT COUNT(*) FROM
 - 失敗した場合は成功と報告しない
 
 ### 6. 最終応答 (Slack 配信)
-`jobs/slack_report_format.md` の「tc:policy」テンプレートに従う。要点:
+`jobs/slack_report_format.md` の「tc:policy（作戦立案）」テンプレートに従う。要点:
 
-- 1 行目: `<信号> policy MM/DD — <PRE 暫定判断の結論1行>` (例: 全 policy HOLD、PRE stale で RTH まで待機)
-- 状態行 1 行: `intents 0 / holds N / decide_ok N`
-- HOLD は `p1 v1: HOLD (reason_code) — <watchlist 要約>` の形式。
-  watchlist の要点 (注目銘柄・条件) を 1 行で。
-- 最後に `次: policy2 (23:30) が RTH live データで本判断` を 1 行。
+- 1 行目: `<信号> 作戦立案 MM/DD — <今日の作戦を平易な日本語で1行>`
+- *事実*: 保有株・現金・資産合計
+- *意思決定*: 市場が開くまで売買しないこと + 開場後の売買候補と発動条件 (watchlist を日本語で)
+- *根拠*: なぜ今は動かないのか (開場前の価格は当てにならない、確定判断は 23:30 のルール等)
+- 用語翻訳表に従う。PRE / HOLD / intents / decide_ok 等の内部用語と reason_code は書かず、
+  意味を日本語で書く
+- 最後に `次: 23:30 に売買を確定判断します` を 1 行
 
 ## 禁止事項
 - OpenD スクリプトの直接実行

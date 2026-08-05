@@ -53,15 +53,15 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT COUNT(*) FROM
 - job_runs の status が failed になっていないか確認する
 
 ### 6. 最終応答 (Slack 配信)
-`jobs/slack_report_format.md` の「tc:research」テンプレートに従う。要点:
+`jobs/slack_report_format.md` の「tc:research（市場チェック）」テンプレートに従う。要点:
 
-- 1 行目: `<信号> research MM/DD — <結論1行>`。結論は「市場がどうで、だから何なのか」。
-  observation_id を主役にしない。
-- 状態行 1 行: `obs_id N / job_run N status / 銘柄 N / flags N`
-- 本文は箇条書き 3〜6 行。強い銘柄 3〜4 / 弱い銘柄 2〜3 のみ挙げ、全銘柄を列挙しない。
-  リスク要因は high のみ (medium/info は Ledger にあるので載せない)。
-- 最後に `次: <policy へ渡す想定>` を 1 行。
-- 自己検証の内訳・実行した SQL・番号付き章立ては書かない。検証結果は状態行に圧縮する。
+- 1 行目: `<信号> 市場チェック MM/DD — <市場と保有株の状況を平易な日本語で1行>`
+- *事実* / *意思決定* / *根拠* の 3 部構成。市場が開く前なので意思決定は常に「何もしない」
+- *事実* には保有株・現金と、前日の市場で目立った銘柄（強い 3〜4 / 弱い 2〜3、社名表記）。
+  全銘柄の列挙は禁止。リスク要因は high のみ日本語で 1 行 (medium/info は Ledger にあるので載せない)
+- 用語翻訳表に従う。PRE / RTH / HOLD / obs_id / flags 等の内部用語・内部 ID は書かない
+- 最後に `次: 22:00 に今日の作戦を立てます` を 1 行
+- 自己検証の内訳・実行した SQL・番号付き章立ては書かない
 
 ## 禁止事項
 - OpenD スクリプトの直接実行

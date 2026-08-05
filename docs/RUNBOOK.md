@@ -121,8 +121,8 @@ kill -TERM <runtime_pid>
 | 23:30 月-金 | `tc:policy2` | LLM | RTH確定判断 (BUY/SELL/HOLD) |
 | 00-03 火-土 | `tc:intraday` | LLM | RTH中モニタリング (異常時のみ投稿) |
 | 05:30 火-土 | `tc:measure` | LLM | 損益集計・performance再計算 |
-| 05:40 火-土 | `tc:improve` | LLM | 戦略改善提案 |
-| 06:05 火-土 | `tc:shutdown` | no_agent script | shutdown.sh: runtime-stop → opend-stop |
+| 05:40 火-土 | `tc:improve` | LLM | 戦略改善提案 (hermes send) + 📋 本日のまとめ (最終応答) |
+| 06:05 火-土 | `tc:shutdown` | no_agent script | shutdown.sh: runtime-stop → opend-stop (Slack出力は1行、詳細は .state/logs/) |
 
 **曜日指定の設計**: USセッションが日付をまたぐため、深夜前=月-金(1-5)、深夜後=火-土(2-6)。
 
