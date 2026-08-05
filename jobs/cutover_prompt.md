@@ -84,7 +84,7 @@ grok-4.3 / xai-oauth への pin が必要な場合は作成後に `~/.hermes/cro
 ### tc:research (月-金 21:45 JST)
 ```bash
 hermes cron create "45 21 * * 1-5" \
-  "jobs/research_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/research_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:research \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -93,7 +93,7 @@ hermes cron create "45 21 * * 1-5" \
 ### tc:policy (月-金 22:00 JST, PRE 暫定判断)
 ```bash
 hermes cron create "0 22 * * 1-5" \
-  "jobs/policy_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/policy_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:policy \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -102,7 +102,7 @@ hermes cron create "0 22 * * 1-5" \
 ### tc:policy2 (月-金 23:30 JST, RTH 確定判断)
 ```bash
 hermes cron create "30 23 * * 1-5" \
-  "jobs/policy2_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/policy2_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:policy2 \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -113,7 +113,7 @@ EST (冬時間) は RTH 開始が 23:30 JST なので 00:30 JST に調整する�
 ### tc:intraday (火-土 00:00/01:00/02:00/03:00 JST, RTH 中モニタリング)
 ```bash
 hermes cron create "0 0,1,2,3 * * 2-6" \
-  "jobs/intraday_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/intraday_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:intraday \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -123,7 +123,7 @@ hermes cron create "0 0,1,2,3 * * 2-6" \
 ### tc:measure (火-土 05:30 JST)
 ```bash
 hermes cron create "30 5 * * 2-6" \
-  "jobs/measure_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/measure_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:measure \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
@@ -133,7 +133,7 @@ hermes cron create "30 5 * * 2-6" \
 ### tc:improve (火-土 05:40 JST)
 ```bash
 hermes cron create "40 5 * * 2-6" \
-  "jobs/improve_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (事実・意思決定・根拠の3部構成、内部用語は日本語に翻訳、Markdownテーブル禁止、1行目で結論) を厳守し、出力直前にセルフチェックを実施せよ。" \
+  "jobs/improve_prompt.md と jobs/slack_report_format.md を読み、その手順に厳密に従って実行せよ。出力は日本語。最終応答は Slack にそのまま投稿されるため、slack_report_format.md の契約 (結論ファーストの自然な文章で事実・判断・根拠を因果でつなぐ、内部用語は日本語に翻訳、ラベル・章立て禁止) を厳守し、出力直前にセルフチェックを実施せよ。" \
   --name tc:improve \
   --workdir /home/opc/.hermes/scripts/trade-core \
   --deliver slack:C0B4R1V8ZSP
