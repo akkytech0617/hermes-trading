@@ -82,18 +82,19 @@ grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/de
 - このステップを省略してはならない (異常の見逃しを防ぐため)。
 
 ### 6. 最終応答 (Slack 配信)
-`jobs/slack_report_format.md` の「tc:measure」テンプレートに従う。要点:
+`jobs/slack_report_format.md` の書き方の原則と「tc:measure（成績集計）」の記載例に従う。要点:
 
-- 1 行目: `<信号> measure MM/DD — <損益の結論1行>` (例: トレード 0 件、実現損益 $0)
-- 状態行 1 行: `snapshots N / act_ok N / measure_ok N / 異常 N`
-- 本文は trades 概況 1 行 + policy ごとの成績 1 行。
+- 1 行目: `<信号> 成績集計 MM/DD — <損益の結論を平易な日本語で1行>`
+- 本文は自然な文章 1〜2 段落で、売買件数・確定損益・資産合計 (前日比)・保有株・
+  異常の有無を伝える。集計のみで判断を伴わないため、事実と次の予定だけでよい
 - 異常があれば信号を `⚠️` (自動継続) / `🚨` (要対応) に変え、
-  種別・発生時刻・概要を状態行の直後に 1 件 1 行で置く。
-  異常 0 件なら状態行の `異常 0` で足り、「異常なし」の文を別途書かない。
-- `act_ok=false` の場合は必ず `🚨` にし、原因 (stale pending intent、
-  reconcile_drift_symbols など) を 1 行で明示する。
-- 最後に `次: <improve が何をするか>` を 1 行。
-- 実行した SQL・snapshot の全カラムは書かない。
+  種別・発生時刻・内容を日本語の文章で本文に書く
+- `act_ok=false` の場合は必ず `🚨` にし、原因 (注文の宙づり、口座残高と帳簿のズレなど) を
+  1 文で明示する
+- ラベル (*事実*: 等)・章立て・値の羅列は使わない。snapshots / act_ok / measure_ok 等の
+  内部用語は書かない
+- 締めに「05:40 にふりかえりと本日のまとめを投稿します」を 1 文
+- 実行した SQL・snapshot の全カラムは書かない
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

@@ -100,15 +100,17 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT * FROM hold_d
 - 失敗した場合は成功と報告しない
 
 ### 7. 最終応答 (Slack 配信)
-`jobs/slack_report_format.md` の「tc:policy2」テンプレートに従う。要点:
+`jobs/slack_report_format.md` の書き方の原則と「tc:policy2（売買判断）」の記載例に従う。要点:
 
-- 1 行目: `<信号> policy2 MM/DD — <判断の結論1行>` (例: GOOGL 買い追加、それ以外 HOLD)
-- 状態行 1 行: `intents N / holds N / decide_ok N`
-- intent は 1 件 1 行で `BUY US.GOOGL 3 @ LIMIT 326.50 (reason_code)` の形式。
-- HOLD は `p1 v1: HOLD (reason_code) — <一言>` の形式。
-- PRE との変化があれば 1 行で示す (例: PRE watchlist GOOGL 条件達成→BUY)。
-- 最後に `次: intraday が 00:00 から監視開始` を 1 行。
-- clamped/skipped があれば 1 行だけ書き、`⚠️` 信号にする。
+- 1 行目: `<信号> 売買判断 MM/DD — <売買の結論とその理由を平易な日本語で1行>`
+- 売買した日は「何を・いくつ・いくらで・なぜ」を 1〜2 文で書く
+  (例: `Google を 3 株、指値 $326.50 で買い注文を出しました。朝の作戦どおり、開場後も上昇の勢いが続いたためです`)
+- 見送った日は、朝の作戦 (条件) と実際の値動きを対比させ、見送りの理由が文章から
+  読み取れるようにする。保有株の状況 (買値比 %) と保有継続の理由も添える
+- ラベル (*事実*: 等)・章立ては使わない。BUY/SELL/HOLD/intents 等の内部用語と
+  reason_code は書かず、意味を日本語で書く
+- clamped/skipped があれば ⚠️ 信号にし、内容を日本語 1 文で本文に加える
+- 締めに「深夜 00:00〜03:00 は 1 時間ごとに値動きを見回ります」を 1 文
 
 ## 禁止事項
 - OpenD スクリプトの直接実行

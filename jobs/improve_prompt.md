@@ -6,8 +6,11 @@
 - 取引環境は SIMULATE のみ
 - Phase 1 では safe improvement のみ自動適用する。dangerous は `awaiting_human` のまま残し、
   Phase 3 で WP9 の operations CLI から承認する
-- 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
-  その契約に従って出力する (20 行以内、Markdown テーブル禁止)
+- 本ジョブはセッション最後の LLM ジョブであり、Slack への出力は 2 通に分かれる:
+  1. improve 自体の報告（ふりかえり）→ 手順 9 で `hermes send` によりスレッドへ直接投稿
+  2. **最終応答 = 📋 本日のまとめ**（1 日のサマリー報告）→ deliver 経由でスレッドの最後に投稿
+- `jobs/slack_report_format.md` を必ず読み、その契約 (結論ファーストの自然な文章、
+  用語翻訳表、ラベル・章立て禁止) に従って出力する
 
 ## trade_date (<D>) の決定 — 厳守
 
@@ -115,17 +118,53 @@ grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/de
 
 - このステップを省略してはならない (異常の見逃しを防ぐため)。
 
-### 8. 最終応答 (Slack 配信)
-`jobs/slack_report_format.md` の「tc:improve」テンプレートに従う。要点:
+### 8. 本日のまとめ用データの収集 (最終応答の前に必ず実行)
+📋 本日のまとめには当日セッション**全体**の事実が必要。以下を収集する
+(手順 1 の context と手順 7 の異常収集の結果は再利用してよい):
 
-- 1 行目: `<信号> improve MM/DD — <提案の結論1行>` (例: no_change、5日連続据え置き)
-- 状態行 1 行: `improvement N / change_class X / improve_ok N / loop completed N`
-- 本文は提案内容 1 行 + 適用結果 1 行。no_change なら理由を 1 行。
-- `no_change_5x` anomaly が出ていれば `⚠️` 行を 1 行加える。
-- dangerous が残っていれば `🚨` + `<!here>`、承認コマンドを 1 行だけ載せる。
-- 当日の異常があれば状態行の直後に 1 件 1 行。異常 0 件なら状態行の表記で足りる。
-- 最後に `次: <次サイクルの起点>` を 1 行。
-- loop 5 step の全内訳・実行した SQL は書かない。`loop completed N` に圧縮する。
+```bash
+DB=~/.hermes/scripts/trade-core/.state/ledger.sqlite3
+# 当日の売買 (注文と約定)
+sqlite3 "$DB" "SELECT symbol, side, qty, status FROM intents WHERE trade_date='<D>'"
+sqlite3 "$DB" "SELECT symbol, qty, entry_px, exit_px, pnl_abs, exit_reason FROM trades WHERE trade_date_close='<D>'"
+# 当日の判断と理由 (様子見の根拠、watchlist の顛末)
+sqlite3 "$DB" "SELECT policy_id, reason_code, note FROM hold_decisions WHERE trade_date='<D>'"
+# 保有株・現金・資産合計は手順 1 の context 出力から
+# 異常 (急変・error flags) は手順 7 の結果から
+```
+
+### 9. ふりかえり報告のスレッド投稿 (hermes send)
+最終応答は「本日のまとめ」に充てるため、improve 自体の報告はスレッドへ直接投稿する:
+
+```bash
+TARGET=$(python3 -c "import json,os;d=json.load(open(os.path.expanduser('~/.hermes/scripts/trade-core/.state/daily-thread.json')));print(f\"slack:{d['channel']}:{d['thread_ts']}\")")
+hermes send -t "$TARGET" "<ふりかえり報告本文>"
+```
+
+- 本文は `jobs/slack_report_format.md` の書き方の原則と「tc:improve（ふりかえり）」の
+  記載例に従う (結論ファーストの自然な文章、判断には必ず理由を添える、内部用語は日本語に翻訳)
+- `no_change_5x` anomaly が出ていれば ⚠️ 信号にし、
+  「5 営業日続けて変更がないため、方針を一度見直す価値があります」のように本文に 1 文加える
+- dangerous が awaiting_human で残っていれば `🚨` + `<!here>` とし、
+  承認コマンドを 1 行だけ載せる (フォーマット契約の 🚨 例を参照)
+- `hermes send` が失敗した場合は、最終応答を「ふりかえり報告 → 本日のまとめ」の順で
+  連結して 1 メッセージにする (まとめを必ず最後に置く)
+
+### 10. 最終応答 (Slack 配信) — 📋 本日のまとめ
+`jobs/slack_report_format.md` の書き方の原則と「📋 本日のまとめ」の記載例に従い、
+当日セッション全体を総括する。要点:
+
+- 1 行目: `📋 本日のまとめ MM/DD — <1 日の結論を平易な日本語で 1 行>`。
+  要対応事項が残っている日は先頭を `🚨` にする
+- 本文は自然な文章 2〜3 段落。書く順序は時系列ではなく読み手の関心の順
+  (結果 → 売買の顛末 → 保有の状況 → システム)
+- 売買件数と確定損益、保有株と含み損益 (買値比 %)、資産合計 (前日比)、
+  特筆すべき出来事 (急変・異常) を、判断の理由とセットで文章に織り込む。
+  理由の書かれていない判断を残さない
+- research〜improve の判断と intraday の異常を**すべて統合**する
+  (このまとめだけ読めば 1 日が分かる文章にする)
+- ラベル (*事実*: 等)・章立ては使わない。reason_code・内部 ID・loop step の内訳・SQL は書かない
+- 締めに「次のセッションは今晩 21:30 に始まります」を 1 文 (金曜セッションは「月曜 21:30」)
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

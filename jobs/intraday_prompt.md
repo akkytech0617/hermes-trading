@@ -101,13 +101,13 @@ trade-core intents write --file intents.json
 - 保存された observations / intents / hold_decisions を確認
 
 ### 6. 最終応答 (Slack 配信、異常時のみ)
-`jobs/slack_report_format.md` の「tc:intraday」テンプレートに従う。要点:
+`jobs/slack_report_format.md` の書き方の原則と「tc:intraday（監視アラート）」の記載例に従う。要点:
 
-- 1 行目: `<信号> intraday MM/DD HH:MM — <異常の結論1行>`
-- 状態行 1 行: `flags N / anomalies N / intents N / holds N`
-- 異常内容を箇条書き 2〜4 行 (銘柄・変動幅・種別)
-- 対応 (SELL/BUY/HOLD) を 1〜2 行で
-- 最後に `次: 次の intraday チェック (01:00) または measure (05:30)` を 1 行
+- 1 行目: `<信号> 監視アラート MM/DD HH:MM — <異常と対応を平易な日本語で1行>`
+- 本文は自然な文章で「何がどれだけ動き、保有にいくら影響するか」(銘柄は社名表記) と、
+  「判断基準 (売却ライン等) に対して今どこにいるから、こうする」という因果を書く
+- ラベル (*事実*: 等)・章立ては使わない。flags / anomalies / HOLD 等の内部用語は書かない
+- 締めに次のチェック時刻 (または 05:30 の成績集計) を 1 文
 
 ## 禁止事項
 - OpenD スクリプトの直接実行
