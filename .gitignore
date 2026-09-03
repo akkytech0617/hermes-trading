@@ -19,3 +19,8 @@ htmlcov/
 *~
 .idea/
 .vscode/
+
+# intraday runtime artifacts (timestamped)
+/intents_intraday*.json
+/obs_intraday*.json
+/slack_report.txt

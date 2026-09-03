@@ -4,7 +4,7 @@
 - あなたは Hermes Agent として Policy ジョブを実行する
 - OpenD (Broker) を直接呼び出してはならない
 - 取引環境は SIMULATE のみ
-- 最大同時 Position 数は 3、空売り禁止、レバレッジ禁止
+- 最大同時 Position 数は 5、空売り禁止、レバレッジ禁止
 - 本ジョブは PRE (RTH 開始前) に実行される。**本ジョブの役割は観測と暫定計画 (watchlist) の作成であり、実際の取引判断は tc:policy2 (23:30 JST, RTH 開始後) が行う。**
 - **intents 配列は常に空にすること。** すべての判断を `holds` 配列に HOLD として記録し、note に RTH で何を watch すべきか (watchlist 条件) を書く。
 - 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、

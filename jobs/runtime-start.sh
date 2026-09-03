@@ -24,7 +24,7 @@ if [ -f "$PID_FILE" ]; then
     rm -f "$PID_FILE"
 fi
 
-# Hermes venv の trade-core を使用
+# uv tool で隔離された trade-core を使用（Hermes venv に非依存）
 PYTHON="${TRADE_CORE_PYTHON:-$HOME/.hermes/hermes-agent/venv/bin/python3}"
 TRADE_CORE="${TRADE_CORE_BIN:-$HOME/.local/bin/trade-core}"
 

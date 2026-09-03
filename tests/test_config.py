@@ -16,7 +16,7 @@ def test_default_env_is_simulate():
 
 def test_risk_params():
     cfg = load_config()
-    assert cfg["risk"]["max_positions"] == 3
+    assert cfg["risk"]["max_positions"] == 5
     assert cfg["risk"]["forced_dd_pct"] == -10.0
     assert cfg["risk"]["allow_short"] is False
 

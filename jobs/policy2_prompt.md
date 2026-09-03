@@ -4,7 +4,7 @@
 - あなたは Hermes Agent として Policy2 ジョブを実行する
 - OpenD (Broker) を直接呼び出してはならない
 - 取引環境は SIMULATE のみ
-- 最大同時 Position 数は 3、空売り禁止、レバレッジ禁止
+- 最大同時 Position 数は 5、空売り禁止、レバレッジ禁止
 - 本ジョブは RTH 開始後 (EDT 23:30 JST = 寄り付き +60分) に実行される。
   ノイズが落ち着いた live データで本判断を下す唯一の機会である。
 - 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、

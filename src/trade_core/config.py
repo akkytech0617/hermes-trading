@@ -22,6 +22,17 @@ BLOCKLIST_PATH = CONFIG_DIR / "symbols_blocklist.yaml"
 HOLIDAYS_PATH = CONFIG_DIR / "us_market_holidays.json"
 DEFAULT_DB_PATH = PROJECT_ROOT / ".state" / "ledger.sqlite3"
 
+_UV_TOOL_PYTHON = str(
+    Path.home()
+    / ".local"
+    / "share"
+    / "uv"
+    / "tools"
+    / "trade-core"
+    / "bin"
+    / "python3"
+)
+# Legacy fallback (Hermes venv) — 過去互換性のため残すが使用されない想定
 _HERMES_VENV_PYTHON = str(
     Path.home() / ".hermes" / "hermes-agent" / "venv" / "bin" / "python3"
 )
@@ -62,8 +73,12 @@ def load_config(path: Path | str | None = None) -> dict[str, Any]:
         cfg["ledger"] = ledger_cfg
 
     # OpenD サブプロセス呼び出し用の Python インタープリターを解決する
-    if not cfg.get("python_path"):
-        cfg["python_path"] = os.environ.get("TRADE_CORE_PYTHON", _HERMES_VENV_PYTHON)
+    # 優先順位: 環境変数 > config (default.yaml) > uv tool venv デフォルト
+    env_python = os.environ.get("TRADE_CORE_PYTHON")
+    if env_python:
+        cfg["python_path"] = env_python
+    elif not cfg.get("python_path"):
+        cfg["python_path"] = _UV_TOOL_PYTHON
 
     # OpenD スクリプトディレクトリを解決する
     broker_cfg = cfg.get("broker", {})

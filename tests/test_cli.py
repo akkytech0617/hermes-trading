@@ -331,9 +331,9 @@ def test_intents_write_buy_clamped(tmp_db, tmp_path, capsys):
         row = repo.conn.execute(
             "SELECT qty FROM intents WHERE trade_date=?", (TRADE_DATE,)
         ).fetchone()
-        # max_qty = min(floor(10000*0.05/(100*0.10)), floor(10000*1.0/100))
-        #         = min(50, 100) = 50
-        assert row["qty"] == 50
+        # max_qty = min(floor(10000*0.10/(100*0.10)), floor(10000*1.0/100))
+        #         = min(100, 100) = 100  (one_trade_cap=0.10, 2026-08-27)
+        assert row["qty"] == 100
     finally:
         conn.close()
 

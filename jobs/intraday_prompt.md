@@ -5,7 +5,7 @@
 - OpenD (Broker) を直接呼び出してはならない
 - 取引環境は SIMULATE のみ
 - 本ジョブは RTH 中 (00:00, 01:00, 02:00, 03:00 JST) に定期実行される
-- 最大同時 Position 数は 3、空売り禁止、レバレッジ禁止
+- 最大同時 Position 数は 5、空売り禁止、レバレッジ禁止
 - 最終応答はそのまま Slack に投稿される。`jobs/slack_report_format.md` を必ず読み、
   その契約に従って出力する (20 行以内、Markdown テーブル禁止)
 

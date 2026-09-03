@@ -11,11 +11,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from trade_core.config import _HERMES_VENV_PYTHON, _LEGACY_OPEND_SCRIPTS
+from trade_core.config import _UV_TOOL_PYTHON, _LEGACY_OPEND_SCRIPTS
 
 # ── 環境変数 fallback ──────────────────────────────────────────────────
 
-PYTHON = os.environ.get("TRADE_CORE_PYTHON", _HERMES_VENV_PYTHON)
+PYTHON = os.environ.get("TRADE_CORE_PYTHON", _UV_TOOL_PYTHON)
 OPEND_SCRIPTS_DIR = Path(os.environ.get("OPEND_SCRIPTS_DIR", _LEGACY_OPEND_SCRIPTS))
 
 
