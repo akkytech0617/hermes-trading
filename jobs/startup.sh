@@ -21,13 +21,19 @@ echo "=========================================="
 echo "trade-core startup — $(date '+%Y-%m-%d %H:%M:%S %Z')"
 echo "=========================================="
 
-# ── Step 1: daily_thread (Slack スレッド作成 + deliver 更新) ──
+# ── Step 1: daily_thread (祝日ゲート + Slack スレッド作成 + deliver 更新) ──
 echo ""
 echo "--- [1/4] daily_thread ---"
-if $PY daily_thread.py 2>&1; then
+$PY daily_thread.py 2>&1
+ds_exit=$?
+if [ "$ds_exit" -eq 2 ]; then
+    echo "[STOP] daily_thread: US market holiday — skipping opend-start and runtime-start"
+    # holiday — no trading で exit 0 (cron を失敗扱いにしない)
+    exit 0
+elif [ "$ds_exit" -eq 0 ]; then
     echo "[OK] daily_thread"
 else
-    echo "[WARN] daily_thread failed (exit=$?) — continuing"
+    echo "[WARN] daily_thread failed (exit=$ds_exit) — continuing"
     errors=$((errors + 1))
 fi
 

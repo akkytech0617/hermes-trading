@@ -126,7 +126,21 @@ kill -TERM <runtime_pid>
 
 **曜日指定の設計**: USセッションが日付をまたぐため、深夜前=月-金(1-5)、深夜後=火-土(2-6)。
 
-**休日の挙動**: `daily_thread.py` がUS祝日を検出した場合、後続の opend-start / runtime-start をスキップし exit 2 で終了する。
+**休日の挙動** (2026-09-09 実装 — 旧 daily_setup.py 方式の port):
+`daily_thread.py` が `config/us_market_holidays.json` で US 祝日を検出した場合:
+1. `ALWAYS_ACTIVE_NAMES = {"tc:startup", "tc:shutdown"}` 以外の取引ジョブ
+   (tc:research / policy / policy2 / intraday / measure / improve の 6 個) を
+   `hermes cron pause` で一時停止（既に paused なら正常系として SKIP）
+2. Slack に休場通知を送信（チャンネル宛・スレッド外）
+3. スレッド作成・deliver 更新・daily-thread.json 保存は実施しない
+4. `exit 2` で終了 → `startup.sh` が exit 2 を検出して
+   opend-start / runtime-start をスキップし、**startup.sh 自体は exit 0** で正常終了
+   (cron を失敗扱いにしない)
+
+翌営業日の `tc:startup` (ALWAYS_ACTIVE のため祝日でも pause されない) が
+全ジョブを resume してから通常のスレッド作成・deliver 更新を行う。
+tc:startup 自身を pause 対象に含めると resume 担当が消えて全ジョブが
+永続停止する（2026-07-06 旧システムのデッドロック事故の教訓）。
 
 ```bash
 # Hermes cron 確認
