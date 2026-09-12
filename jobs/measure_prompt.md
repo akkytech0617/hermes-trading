@@ -95,6 +95,9 @@ grep '"severity":"error"' ~/.hermes/scripts/trade-core/.state/notify.jsonl 2>/de
   内部用語は書かない
 - 締めに「05:40 にふりかえりと本日のまとめを投稿します」を 1 文
 - 実行した SQL・snapshot の全カラムは書かない
+- **売買件数・確定損益・資産合計 (前日比)・保有株は、当日の trades / orders / fills /
+  performance_snapshots の実データから書く。記載例や前日の報告のサンプル値
+  (`〈…〉` プレースホルダの中身) を転記しない**
 
 ## 禁止事項
 - Broker / OpenD への直接アクセス

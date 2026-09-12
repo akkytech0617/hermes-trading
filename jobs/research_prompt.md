@@ -64,6 +64,8 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 "SELECT COUNT(*) FROM
 - 用語翻訳表に従う。PRE / RTH / HOLD / obs_id / flags 等の内部用語・内部 ID は書かない
 - 締めに「22:00 に今日の作戦を立てます」を 1 文
 - 自己検証の内訳・実行した SQL は書かない
+- **銘柄名・株数・金額はすべて当日の context / Ledger の実データから書く。
+  記載例や前日の報告のサンプル値 (`〈…〉` プレースホルダの中身) を転記しない**
 
 ## 禁止事項
 - OpenD スクリプトの直接実行
