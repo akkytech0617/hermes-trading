@@ -37,27 +37,96 @@ trade-core context policy --trade-date AUTO
 出力 JSON の `trade_date` が <D> である。
 `performance_snapshots` (本日分), `consecutive_no_change` (runtime_state), を踏まえて判断する。
 
+### 1b. 敗北取引の分析 (必須 — 該当日のみスキップ禁止)
+
+trades テーブルで `trade_date_close='<D>'` かつ `pnl_abs<0` の取引が閉じた日は、
+propose の前に必ず敗北分析を行う。**該当取引があるのに no_change を出すことは禁止**
+(分析の結果「戦略変更不要」と客観的に判断できた場合のみ、その理由を analysis に
+明記した上で no_change を許容する)。
+
+```bash
+sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
+  "SELECT symbol, qty, entry_px, exit_px, pnl_abs, pnl_pct, exit_reason,
+          trade_date_open, holding_seconds/86400
+   FROM trades WHERE trade_date_close='<D>' AND pnl_abs<0"
+```
+
+分析観点 (3 点セット):
+1. **エントリー根拠の検証**: 当該銘柄の intents.reason_code (trade_date_open 当日) を引き、
+   エントリー時に想定した材料・モメンタムが実際に機能したかを
+   market_snapshots の価格推移と照合する。
+2. **相対的敗北の切り分け**: 保有期間の銘柄リターンと、その所属セクターETF
+   (XLK=テック, XLF=金融, XLE=エネルギー, XLV=ヘルスケア, XLI=資本財) の
+   リターンを market_snapshots から比較する。
+   - 銘柄が自セクターETFに大きく劣後 (目安 -5pp 以下) → **個別選定の問題**
+     → universe_adjust (弱い銘柄の除外) や rule_param_update を検討
+   - 銘柄はセクター並みだがセクター全体が下落 → **セクター選択の問題**
+     → universe_adjust (強いセクターETFへの入替) や仮説更新を検討
+   - 市場全体 (全セクター) が下落 → 事象として受容し、撤退基準の見直しのみ検討
+3. **Exit の質**: 損切りが -10% ハードフロア到達 (forced_drawdown) まで粘っていないか、
+   より早い退出シグナル (相対劣後拡大・保有期間過大) を捉えられたかを評価する。
+
+分析結果は proposal JSON の `analysis` フィールドに日本語で記載する
+(CLI が analysis を improvements.analysis 列に記録する。**changes に analysis を
+入れてはならない** — apply 対象から除外される)。
+
 ### 2. Proposal 作成
 変更内容に応じて以下の JSON を作る。
-- 通常は no_change 提案 (``{...}`` 省略) で propose を実行:
+
+**提案アクション一覧** (2026-09-29 拡張):
+
+| action | 分類 | 用途 | 主なフィールド |
+|--------|------|------|---------------|
+| (省略) | no_change | 変更なし | なし |
+| `capital_share_bump` | safe | 資金配分の微調整 | `new_capital_share`, `new_hypothesis`, `delta` |
+| `update_hypothesis` | safe | 戦略仮説テキストの更新 | `new_hypothesis` |
+| `universe_adjust` | safe | 対象銘柄の追加/除外 | `add` (symbol/kind/reason), `remove` (symbol) |
+| `rule_param_update` | dangerous | exit rule 等のパラメータ変更 | `params` (既存 params にマージ) |
+| `retire_policy` | dangerous | ポリシー廃止 | `policy_id` |
+
+注意:
+- `rule_param_update` は dangerous 分類 → 自動適用されず `awaiting_human` になる。
+  それ自体は正常な動作であり、報告で 🚨 + 承認依頼を行うこと。
+- `universe_adjust` で **protected 銘柄を remove しようとすると dangerous に
+  エスカレートされる**。open position のある銘柄・手動保護銘柄は remove しないこと。
+- safe 提案 (`update_hypothesis` / `universe_adjust` / `capital_share_bump`) は
+  手順 3 でただちに適用する。
+
+通常は no_change 提案 (``{...}`` 省略) で propose を実行:
   ```bash
   trade-core improve propose --trade-date AUTO
   ```
   出力 JSON の `trade_date` が <D> と一致することを確認する。
-- safe 提案 (capital_share を +0.01 など微調整):
-  ```bash
-  cat > proposal.json <<'JSON'
-  {
-    "action": "capital_share_bump",
-    "policy_id": "P1",
-    "new_capital_share": 0.06,
-    "new_hypothesis": "post-trade tune",
-    "delta": 0.01
-  }
-  JSON
-  trade-core improve propose --trade-date AUTO --proposal-file proposal.json
-  ```
-- dangerous 提案 (``delta > 0.05`` または ``retire_policy``) は自動適用しない。
+
+safe 提案の例 (analysis は日本語の分析結果を入れる):
+
+```bash
+cat > proposal.json <<'JSON'
+{
+  "action": "update_hypothesis",
+  "policy_id": "P1",
+  "new_hypothesis": "〈更新後の戦略仮説を具体的に書く〉",
+  "analysis": "〈敗北分析または調整理由を日本語で書く〉"
+}
+JSON
+trade-core improve propose --trade-date AUTO --proposal-file proposal.json
+```
+
+```bash
+cat > proposal.json <<'JSON'
+{
+  "action": "universe_adjust",
+  "policy_id": "P1",
+  "add": [{"symbol": "US.XXX", "kind": "sector_etf", "reason": "〈追加理由〉"}],
+  "remove": ["US.YYY"],
+  "analysis": "〈敗北分析または調整理由を日本語で書く〉"
+}
+JSON
+trade-core improve propose --trade-date AUTO --proposal-file proposal.json
+```
+
+- dangerous 提案 (``delta > 0.05`` の capital_share_bump / ``rule_param_update`` /
+  ``retire_policy``) は自動適用しない。
   即時適用を試みると exit 2 で skipped_non_safe が返る。
 
 ### 3. Safe Proposal の適用
@@ -143,6 +212,8 @@ hermes send -t "$TARGET" "<ふりかえり報告本文>"
 
 - 本文は `jobs/slack_report_format.md` の書き方の原則と「tc:improve（ふりかえり）」の
   記載例に従う (結論ファーストの自然な文章、判断には必ず理由を添える、内部用語は日本語に翻訳)
+- 手順 1b で敗北分析を実施した日は、その分析結果 (なぜ負けたか・何を変える/変えないか)
+  をふりかえり本文に織り込む。「損切りした」だけで終わらせない
 - `no_change_5x` anomaly が出ていれば ⚠️ 信号にし、
   「5 営業日続けて変更がないため、方針を一度見直す価値があります」のように本文に 1 文加える
 - dangerous が awaiting_human で残っていれば `🚨` + `<!here>` とし、

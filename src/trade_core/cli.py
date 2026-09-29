@@ -736,6 +736,7 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
         run_id = f"improve-propose-{trade_date}"
         job_run_id = repo.start_job_run("improve", run_id)
         changes: dict[str, Any] | None = None
+        analysis_text = ""
         if args.proposal_file:
             try:
                 changes = _load_payload(args.proposal_file)
@@ -743,14 +744,22 @@ def _cmd_improve_propose(args: argparse.Namespace) -> int:
                 repo.finish_job_run(job_run_id, "failed", json.dumps({"error": str(e)}))
                 print(json.dumps({"error": str(e)}), file=sys.stderr)
                 return 1
+            # analysis は changes ではなく improvements.analysis 列へ記録する
+            raw_analysis = changes.pop("analysis", "")
+            if isinstance(raw_analysis, str):
+                analysis_text = raw_analysis.strip()
+        if not changes:
+            changes = None
         try:
+            action_name = (
+                str(changes.get("action")) if changes else "no_change"
+            )
+            default_analysis = f"WP7 auto: {action_name}"
             proposal = propose_improvement(
                 repo,
                 trade_date=trade_date,
                 changes=changes,
-                analysis=(
-                    "WP7 auto: capital_share_bump" if changes else "WP7 auto: no_change"
-                ),
+                analysis=analysis_text or default_analysis,
             )
             if proposal is None:
                 repo.finish_job_run(job_run_id, "success")

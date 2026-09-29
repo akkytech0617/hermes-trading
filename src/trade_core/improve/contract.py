@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from trade_core.domain.symbols import normalize_symbol
 from trade_core.ledger.repository import (
     ApplyImproveStatus,
     LedgerRepository,
@@ -96,6 +97,24 @@ def propose_improvement(
         )
 
     change_class = classify_improvement_change(changes)
+    # universe_adjust の protected remove は dangerous へエスカレート
+    # (classify は DB 非依存のため、DB を見られるここで判定する)。
+    if changes.get("action") == "universe_adjust":
+        for item in changes.get("remove") or []:
+            sym_raw = item.get("symbol") if isinstance(item, dict) else item
+            if not sym_raw:
+                continue
+            try:
+                sym = normalize_symbol(str(sym_raw))
+            except ValueError:
+                change_class = "dangerous"
+                break
+            row = repo._conn.execute(  # type: ignore[attr-defined]
+                "SELECT protected FROM universe WHERE symbol=?", (sym,)
+            ).fetchone()
+            if row is not None and int(row["protected"]) == 1:
+                change_class = "dangerous"
+                break
     before, after = _derive_before_after(repo, changes)
     # classify_improvement_change が delta を省略した場合に safe に誤判定
     # されるのを防ぐため、実際の capital_share 差分から delta を再計算して
@@ -248,6 +267,81 @@ def _derive_before_after(
             "policy_id": policy_id,
             "version": new_ver,
             "status": "paused",
+        }
+        return before, after
+    if action == "update_hypothesis":
+        # 戦略仮説テキストの更新。capital_share / params は現行値を維持し、
+        # version のみ +1 する (既存 policy versioning 機構で適用可能)。
+        new_ver = cur_version + 1
+        after = {
+            "policy_id": policy_id,
+            "version": new_ver,
+            "capital_share": cur_capital_share,
+            "hypothesis": str(changes.get("new_hypothesis", "")),
+            "params": before["params"],
+        }
+        return before, after
+    if action == "rule_param_update":
+        # exit rule 等のパラメータ変更。dangerous 分類のため apply は
+        # 人間承認 (WP9 operations CLI) 待ちになるが、承認後の適用は
+        # 既存 policy versioning 機構で完結する形にしておく。
+        new_ver = cur_version + 1
+        merged_params = {**before["params"], **(changes.get("params") or {})}
+        after = {
+            "policy_id": policy_id,
+            "version": new_ver,
+            "capital_share": cur_capital_share,
+            "hypothesis": str(
+                changes.get("new_hypothesis") or before["hypothesis"]
+            ),
+            "params": merged_params,
+        }
+        return before, after
+    if action == "universe_adjust":
+        # 対象銘柄の追加 / 除外。policy version は据え置きで universe テーブル
+        # のみ変更する (apply_safe_improvement の universe_ops 分岐で適用)。
+        # rollback 復元用に、変更対象シンボルの適用前 full row を before に保存する。
+        ops_add = changes.get("add") or []
+        ops_remove = changes.get("remove") or []
+        rows_before: list[dict[str, Any]] = []
+        for item in list(ops_add) + list(ops_remove):
+            # item は "US.XXX" 形式の str または {"symbol": ...} 形式の dict
+            sym_raw = (
+                item.get("symbol") if isinstance(item, dict) else item
+            )
+            if not sym_raw:
+                continue
+            try:
+                sym = normalize_symbol(sym_raw)
+            except ValueError:
+                sym = str(sym_raw).upper()
+            cur = repo._conn.execute(  # type: ignore[attr-defined]
+                "SELECT symbol, kind, status, reason, added_by, protected "
+                "FROM universe WHERE symbol=?",
+                (sym,),
+            ).fetchone()
+            if cur is None:
+                rows_before.append(
+                    {
+                        "symbol": sym,
+                        "kind": "",
+                        "status": "absent",
+                        "reason": "",
+                        "added_by": "",
+                        "protected": 0,
+                    }
+                )
+            else:
+                rows_before.append(dict(cur))
+        before_ops = {"add": ops_add, "remove": ops_remove, "rows": rows_before}
+        before = {**before, "universe_ops": before_ops}
+        after = {
+            "policy_id": policy_id,
+            "version": cur_version,
+            "capital_share": cur_capital_share,
+            "hypothesis": before["hypothesis"],
+            "params": before["params"],
+            "universe_ops": {"add": ops_add, "remove": ops_remove},
         }
         return before, after
     # 既定: no-op snapshot

@@ -1472,6 +1472,14 @@ class LedgerRepository:
         count = self.bump_consecutive_no_change()
         return improvement_id, count
 
+    @staticmethod
+    def _universe_op_symbol(item: Any) -> str:
+        """universe_ops の item (str | dict) から正規化済みシンボルを取り出す。"""
+        raw = item.get("symbol") if isinstance(item, dict) else item
+        if not raw:
+            raise ValueError("universe_ops item without symbol")
+        return normalize_symbol(str(raw))
+
     def apply_safe_improvement(self, improvement_id: int) -> str:
         """safe improvement を原子的に適用する。
 
@@ -1501,6 +1509,58 @@ class LedgerRepository:
 
         if old_version is None or not isinstance(old_version, int):
             return "skipped_no_target"
+
+        # universe_adjust: policy version は据え置きで universe テーブルのみ更新。
+        # protected 銘柄の remove は propose 時に dangerous へエスカレート済みだが、
+        # ここでも二重防壁として再検証する。
+        universe_ops = after.get("universe_ops")
+        if isinstance(universe_ops, dict):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for item in universe_ops.get("remove") or []:
+                    sym = self._universe_op_symbol(item)
+                    row = self._conn.execute(
+                        "SELECT protected FROM universe WHERE symbol=?", (sym,)
+                    ).fetchone()
+                    if row is not None and int(row["protected"]) == 1:
+                        self._conn.execute("ROLLBACK")
+                        return "skipped_protected_symbol"
+                    self._conn.execute(
+                        """UPDATE universe SET status='blocked',
+                              reason=COALESCE(NULLIF(reason, ''), 'improve_universe_adjust'),
+                              updated_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours')
+                           WHERE symbol=?""",
+                        (sym,),
+                    )
+                for item in universe_ops.get("add") or []:
+                    kind = "stock"
+                    reason = "improve_universe_adjust"
+                    added_by = "improve"
+                    if isinstance(item, dict):
+                        kind = str(item.get("kind") or kind)
+                        reason = str(item.get("reason") or reason)
+                        added_by = str(item.get("added_by") or added_by)
+                        sym = self._universe_op_symbol(item)
+                    else:
+                        sym = self._universe_op_symbol(item)
+                    self._conn.execute(
+                        """INSERT INTO universe (symbol, kind, status, reason, added_by, protected)
+                           VALUES (?, ?, 'active', ?, ?, 0)
+                           ON CONFLICT(symbol) DO UPDATE SET
+                              kind=excluded.kind, status='active',
+                              reason=excluded.reason, added_by=excluded.added_by,
+                              updated_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours')""",
+                        (sym, kind, reason, added_by),
+                    )
+                self._conn.execute(
+                    "UPDATE improvements SET apply_status='applied' WHERE id=?",
+                    (improvement_id,),
+                )
+                self._conn.execute("COMMIT")
+                return "applied"
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
 
         try:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -1571,6 +1631,45 @@ class LedgerRepository:
 
         before = json.loads(row["before_json"] or "{}")
         after = json.loads(row["after_json"] or "{}")
+        # universe_adjust の巻き戻し: policy version は据え置きのため
+        # policy rollback を実行すると active policy を誤って superseded に
+        # してしまう。universe_ops.rows (適用前 full row) へ復元する。
+        before_ops = before.get("universe_ops")
+        if isinstance(before_ops, dict) and isinstance(before_ops.get("rows"), list):
+            try:
+                self._conn.execute("BEGIN IMMEDIATE")
+                for r0 in before_ops["rows"]:
+                    sym = str(r0.get("symbol") or "")
+                    if not sym:
+                        continue
+                    if r0.get("status") == "absent":
+                        self._conn.execute(
+                            "DELETE FROM universe WHERE symbol=?", (sym,)
+                        )
+                    else:
+                        self._conn.execute(
+                            """UPDATE universe SET kind=?, status=?, reason=?,
+                                  added_by=?, protected=?,
+                                  updated_at=strftime('%Y-%m-%dT%H:%M:%S+09:00', 'now', '9 hours')
+                               WHERE symbol=?""",
+                            (
+                                str(r0.get("kind") or ""),
+                                str(r0.get("status") or ""),
+                                str(r0.get("reason") or ""),
+                                str(r0.get("added_by") or ""),
+                                int(r0.get("protected") or 0),
+                                sym,
+                            ),
+                        )
+                self._conn.execute(
+                    "UPDATE improvements SET apply_status='rolled_back' WHERE id=?",
+                    (improvement_id,),
+                )
+                self._conn.execute("COMMIT")
+                return "rolled_back"
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
         policy_id = before.get("policy_id") or after.get("policy_id")
         old_version = before.get("version")
         new_version = after.get("version")
@@ -1693,6 +1792,10 @@ class LedgerRepository:
         - ``{"dangerous": True}`` → dangerous
         - ``{"action": "retire_policy"}`` → dangerous
         - ``{"action": "capital_share_bump", "delta": d}`` で |d| > 0.05 → dangerous
+        - ``{"action": "rule_param_update"}`` → dangerous (exit rule 等の
+          パラメータ変更は人間承認が必要。WP9 operations CLI で承認する)
+        - ``{"action": "update_hypothesis"}`` → safe (戦略仮説テキストの更新)
+        - ``{"action": "universe_adjust"}`` → safe (対象銘柄の追加 / 除外)
         - それ以外 → safe
         """
         if not isinstance(changes, dict):
@@ -1701,6 +1804,8 @@ class LedgerRepository:
             return "dangerous"
         action = changes.get("action")
         if action == "retire_policy":
+            return "dangerous"
+        if action == "rule_param_update":
             return "dangerous"
         if action == "capital_share_bump":
             try:
