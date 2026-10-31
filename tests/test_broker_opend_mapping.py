@@ -351,6 +351,102 @@ class TestPlaceMarketish:
         result = broker.place(req)
         assert result.broker_order_id == "ord-x"
 
+    def test_price_is_formatted_to_2_decimals(self, tmp_path: Path):
+        """--price は小数2桁に整形される (tick サイズ整合)。
+
+        OpenD は米国株の価格を tick (主要株・ETF は cent) に合致させないと
+        'precision of Price' エラーで拒否する。3桁 (205.935) でも拒否される
+        ことを 2026-10-31 に実機検証済み (NVDA: 205.93 は受領)。
+
+        2026-10-30 NVDA 強制損切り 198 連続拒否の根本原因の regression test。
+        """
+        root = tmp_path / "scripts"
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': [{'code': 'US.NVDA', 'last_price': 206.97}]}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        _write_script(
+            root,
+            "trade/place_order.py",
+            "import json, sys\n"
+            "argv = sys.argv\n"
+            "price = argv[argv.index('--price') + 1]\n"
+            "out = {'order_id': 'ord-p2', 'status': 'submitted', 'note': price}\n"
+            "sys.stdout.write(json.dumps(out))\n",
+        )
+        broker = _make_broker(root)
+        req = PlaceOrderRequest(
+            symbol="US.NVDA",
+            side="SELL",
+            qty=431,
+            order_style="MARKETISH",
+        )
+        result = broker.place(req)
+        # 206.97 * (1 - 0.005) = 205.93515 → 2桁丸めで "205.94"
+        assert result.note == "205.94"
+
+    def test_broker_error_includes_stdout_error_json(self, tmp_path: Path):
+        """rc!=0 のとき stdout のエラー JSON (error キー) が BrokerError に含まれる。
+
+        place_order.py は check_ret() で stdout にエラー JSON を出して
+        sys.exit(1) する (stderr はほぼ空)。拒否理由が欠落しないことを保証する。
+        """
+        root = tmp_path / "scripts"
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': [{'code': 'US.NVDA', 'last_price': 206.97}]}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        _write_script(
+            root,
+            "trade/place_order.py",
+            "import json, sys\n"
+            "sys.stdout.write(json.dumps({'error': 'The precision of Price in "
+            "Place Order does not meet the specification.'}))\n"
+            "sys.exit(1)\n",
+        )
+        broker = _make_broker(root)
+        req = PlaceOrderRequest(
+            symbol="US.NVDA",
+            side="SELL",
+            qty=431,
+            order_style="MARKETISH",
+        )
+        with pytest.raises(BrokerError, match="precision of Price"):
+            broker.place(req)
+
+    def test_broker_error_falls_back_to_stderr(self, tmp_path: Path):
+        """stdout に JSON がない場合は stderr 末尾行にフォールバックする。"""
+        root = tmp_path / "scripts"
+        _write_script(
+            root,
+            "quote/get_snapshot.py",
+            "import json, sys\n"
+            "data = {'data': [{'code': 'US.AAPL', 'last_price': 100.0}]}\n"
+            "sys.stdout.write(json.dumps(data))\n",
+        )
+        _write_script(
+            root,
+            "trade/place_order.py",
+            "import sys\n"
+            "sys.stderr.write('traceback line1\\nunexpected failure')\n"
+            "sys.exit(1)\n",
+        )
+        broker = _make_broker(root)
+        req = PlaceOrderRequest(
+            symbol="US.AAPL",
+            side="SELL",
+            qty=5,
+            order_style="MARKETISH",
+        )
+        with pytest.raises(BrokerError, match="unexpected failure"):
+            broker.place(req)
+
     def test_limit_buy_passes_limit_price(self, tmp_path: Path):
         """LIMIT BUY は limit_price をそのまま --price に渡す。"""
         root = tmp_path / "scripts"

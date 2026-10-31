@@ -204,6 +204,24 @@ def _process_single_intent(
     ):
         skip("SELL LIMIT requires positive limit_price")
         return
+    if (
+        side == Side.SELL
+        and order_style == OrderStyle.MARKETISH
+        and limit_price is not None
+    ):
+        # MARKETISH に limit_price を同梱すると queue_drain が limit を無視して
+        # last*(1-slip) を計算する。LLM 指定価格がサイレントに捨てられる事故
+        # (2026-10-30 NVDA: LIMIT 206.0 指定が MARKETISH として発火) を防ぐ。
+        # LLM の意思を尊重し LIMIT に解決し、Slack 報告に明示する。
+        order_style = OrderStyle.LIMIT
+        result.clamped += 1
+        result.skipped.append(
+            {
+                "symbol": symbol,
+                "side": side,
+                "reason": f"order_style MARKETISH+limit_price {limit_price} resolved to LIMIT",
+            }
+        )
 
     if (
         side == Side.BUY

@@ -473,6 +473,92 @@ def test_dedup_skip(repo: LedgerRepository, settings: RuntimeSettings):
     assert len(repo.list_pending_intents()) == 1
 
 
+# ── MARKETISH SELL + limit_price は LIMIT に解決される ──────────────────────
+
+
+def test_sell_marketish_with_limit_price_resolved_to_limit(
+    repo: LedgerRepository, settings: RuntimeSettings
+):
+    """MARKETISH SELL に limit_price が同梱された場合は LIMIT に解決する。
+
+    queue_drain は MARKETISH の limit_price を無視して last*(1-slip) を
+    計算するため、LLM 指定価格がサイレントに捨てられる事故を防ぐ
+    (2026-10-30 NVDA: policy2 が LIMIT 206.0 を指定したつもりが
+    MARKETISH として発火) の regression test。
+    """
+    repo.apply_fill_to_position("US.AAPL", "BUY", 10, 230.0)
+    payload = {
+        "schema_version": 1,
+        "source_run_id": "run-m2l",
+        "intents": [
+            {
+                "symbol": "US.AAPL",
+                "side": "SELL",
+                "qty": 10,
+                "limit_price": 206.0,
+                "order_style": "MARKETISH",
+                "reason_code": "test_resolve",
+                "policy_id": None,
+            }
+        ],
+        "holds": [],
+    }
+    result = write_intents(
+        repo,
+        TRADE_DATE,
+        payload,
+        settings,
+        account_snapshot=None,
+        run_id="run-m2l",
+    )
+    assert result.inserted == 1
+    pending = repo.list_pending_intents()
+    assert len(pending) == 1
+    assert pending[0]["order_style"] == "LIMIT"
+    assert float(pending[0]["limit_price"]) == 206.0
+    # 解決が clamped/skipped に明示される
+    assert result.clamped == 1
+    assert any(
+        "resolved to LIMIT" in entry["reason"] for entry in result.skipped
+    )
+
+
+def test_sell_marketish_without_limit_price_stays_marketish(
+    repo: LedgerRepository, settings: RuntimeSettings
+):
+    """limit_price なしの MARKETISH SELL は従来どおり MARKETISH のまま。"""
+    repo.apply_fill_to_position("US.AAPL", "BUY", 10, 230.0)
+    payload = {
+        "schema_version": 1,
+        "source_run_id": "run-m2n",
+        "intents": [
+            {
+                "symbol": "US.AAPL",
+                "side": "SELL",
+                "qty": 10,
+                "limit_price": None,
+                "order_style": "MARKETISH",
+                "reason_code": "test_keep",
+                "policy_id": None,
+            }
+        ],
+        "holds": [],
+    }
+    result = write_intents(
+        repo,
+        TRADE_DATE,
+        payload,
+        settings,
+        account_snapshot=None,
+        run_id="run-m2n",
+    )
+    assert result.inserted == 1
+    pending = repo.list_pending_intents()
+    assert pending[0]["order_style"] == "MARKETISH"
+    assert pending[0]["limit_price"] is None
+    assert result.clamped == 0
+
+
 # ── 追加: インポートグラフ制約 ───────────────────────────────────────────────
 
 

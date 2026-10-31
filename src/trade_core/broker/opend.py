@@ -189,7 +189,11 @@ class OpenDBroker:
             "--quantity",
             str(int(req.qty)),
             "--price",
-            f"{price:.4f}",
+            # moomoo OpenD は米国株の価格を tick サイズ (主要株・ETF は cent=2桁)
+            # に合致させる必要がある。3桁でも tick 非整合なら
+            # "The precision of Price" で拒否される (2026-10-31 実機検証:
+            # NVDA 205.935 は拒否、205.93 は受領)。
+            f"{price:.2f}",
             "--trd-env",
             "SIMULATE",
             "--json",
@@ -200,10 +204,10 @@ class OpenDBroker:
             raise TransientBrokerError(f"place_order.py timeout for {sym}: {e}") from e
 
         if proc.returncode != 0:
-            raise BrokerError(
-                f"place_order.py failed (rc={proc.returncode}): "
-                f"{(proc.stderr or '').splitlines()[-1] if proc.stderr else ''}"
-            )
+            # place_order.py は API 拒否時にエラー JSON を stdout に出し rc=1 で
+            # 終了する（stderr はほぼ空）。拒否理由を欠落させないため stdout を優先。
+            detail = self._extract_error_detail(proc.stdout, proc.stderr)
+            raise BrokerError(f"place_order.py failed (rc={proc.returncode}): {detail}")
 
         data = self._parse_json(proc.stdout, "place_order.py")
         broker_order_id = str(data.get("order_id") or data.get("id") or "")
@@ -420,6 +424,34 @@ class OpenDBroker:
             raise FatalBrokerError(
                 f"cannot execute {script} via {self._python_path}: {e}"
             ) from e
+
+    @staticmethod
+    def _extract_error_detail(stdout: str, stderr: str) -> str:
+        """失敗した LEGACY スクリプトのエラー詳細を抽出する。
+
+        place_order.py 等は ``check_ret()`` で API 拒否時にエラー JSON を
+        stdout に出して ``sys.exit(1)`` する。stderr はほぼ空のため、
+        stdout の JSON (``error`` / ``retMsg`` キー) を優先して返す。
+        """
+        for stream in (stdout, stderr):
+            for line in (stream or "").strip().splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("{"):
+                    continue
+                try:
+                    data = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(data, dict):
+                    msg = data.get("error") or data.get("retMsg") or ""
+                    if msg:
+                        return str(msg)[:300]
+        # JSON が見つからなければ stderr 末尾行 → stdout 末尾行の順でフォールバック
+        for stream in (stderr, stdout):
+            lines = (stream or "").strip().splitlines()
+            if lines:
+                return lines[-1][:300]
+        return "(no error detail captured)"
 
     @staticmethod
     def _parse_json(stdout: str, source: str) -> dict[str, Any]:
