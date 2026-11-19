@@ -27,6 +27,9 @@ trade-core context policy --trade-date AUTO
   例: 「GOOGL RTH で +0.5% 超かつ XLK > SPX なら BUY 候補」
   例: 「NVDA 前日 -5% 継続なら SELL 不要、反転見極め」
   例: 「全銘柄 stale、RTH 価格発見後に再評価」
+- watchlist 条件は単一の数値閾値に頼らず、市況の状態とセットで書くこと
+  (例: 「原油が下落トレンドを継続していれば XLE 退出を RTH で検証」のように、
+  駆動要因の状態 → 判断の流れで書く)
 - reason_code は PRE の状況を簡潔に表すものにする
   (例: `PRE_STALE_HOLD_UNTIL_RTH`, `PRE_RISK_OFF_NO_SETUP`)
 

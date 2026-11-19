@@ -70,6 +70,32 @@ sqlite3 ~/.hermes/scripts/trade-core/.state/ledger.sqlite3 \
 (CLI が analysis を improvements.analysis 列に記録する。**changes に analysis を
 入れてはならない** — apply 対象から除外される)。
 
+### 1c. 含み益消失 (give-back) の分析 (週次 — 金曜閉鎖日に実施)
+
+負け取引がなくても、**大きい含み益を利益のまま確定できなかった保有**は機会損失として
+週次で見直す。金曜 (trade_date の曜日が金) の日は、オープン中の各 position と
+直近クローズ分について以下を確認する:
+
+```bash
+DB=~/.hermes/scripts/trade-core/.state/ledger.sqlite3
+# オープン position のエントリー以降の最高値 (含み益ピーク) と現在値
+sqlite3 "$DB" "SELECT p.symbol, p.avg_cost, p.opened_at,
+   (SELECT MAX(m.last) FROM market_snapshots m WHERE m.symbol=p.symbol AND m.ts>=p.opened_at),
+   (SELECT m.last FROM market_snapshots m WHERE m.symbol=p.symbol ORDER BY m.id DESC LIMIT 1)
+ FROM positions p WHERE p.status='open'"
+```
+
+- 含み益ピーク (avg_cost 比) が高く (目安 +8% 超) 現在までに大部分を戻している銘柄、
+  および直近クローズで同様のパターンがあった場合:
+  - その時点で observations に駆動要因の転換記録 (原油軟化・金利上昇等) は
+    あったか → **あったのに売れなかった場合は判断経路の問題**であり、
+    update_hypothesis (仮説の Exit 条項強化) を検討
+  - そもそも駆動要因の記録がなかった場合 → research の記録範囲の問題として
+    analysis に明記する (観測の網羅性は人間への報告事項)
+- 数値の超過自体は根拠ではない。「ピーク時に比べ市況の何が変わったか」を
+  obs で検証し、変わっていないのに溶けたのか、変わったのに売れなかったのかを
+  切り分けること。
+
 ### 2. Proposal 作成
 変更内容に応じて以下の JSON を作る。
 
@@ -214,6 +240,8 @@ hermes send -t "$TARGET" "<ふりかえり報告本文>"
   記載例に従う (結論ファーストの自然な文章、判断には必ず理由を添える、内部用語は日本語に翻訳)
 - 手順 1b で敗北分析を実施した日は、その分析結果 (なぜ負けたか・何を変える/変えないか)
   をふりかえり本文に織り込む。「損切りした」だけで終わらせない
+- 手順 1c (金曜) で含み益消失分析を実施した日は、その結果 (溶けた含み益と
+  判断経路の問題の有無) をふりかえり本文に 1〜2 文で織り込む
 - `no_change_5x` anomaly が出ていれば ⚠️ 信号にし、
   「5 営業日続けて変更がないため、方針を一度見直す価値があります」のように本文に 1 文加える
 - dangerous が awaiting_human で残っていれば `🚨` + `<!here>` とし、
